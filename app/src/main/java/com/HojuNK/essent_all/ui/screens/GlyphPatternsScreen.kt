@@ -1,5 +1,7 @@
 package com.HojuNK.essent_all.ui.screens
 
+import com.HojuNK.essent_all.util.*
+
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -7,6 +9,9 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.staggeredgrid.*
 import androidx.compose.material.icons.Icons
@@ -29,6 +34,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.toSize
 import com.HojuNK.essent_all.R
 import com.HojuNK.essent_all.*
 import com.HojuNK.essent_all.model.*
@@ -38,6 +46,14 @@ import com.HojuNK.essent_all.ui.editor.GlyphAddPanel
 import com.HojuNK.essent_all.EssentialKeyService
 import kotlinx.coroutines.launch
 import java.util.UUID
+
+enum class GlyphFilter(val labelRes: Int) {
+    ALL(R.string.filter_all),
+    SINGLE(R.string.tap_single),
+    LONG(R.string.tap_long),
+    DOUBLE(R.string.tap_double),
+    TRIPLE(R.string.tap_triple)
+}
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -75,13 +91,11 @@ fun GlyphPatternsScreen(
     var selectedPatternIds by remember { mutableStateOf(setOf<String>()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
+    val staggeredGridState = rememberLazyStaggeredGridState()
+
     BackHandler(enabled = localSelectionMode) {
         updateSelectionMode(false)
         selectedPatternIds = emptySet()
-    }
-
-    BackHandler(enabled = !localSelectionMode && onBack != null) {
-        onBack?.invoke()
     }
 
     val sortedPatterns = remember(keyMap.glyphPatterns, keyMap.glyphPatternsSortOption, keyMap.glyphPatternsSortAscending) {
@@ -91,6 +105,24 @@ fun GlyphPatternsScreen(
             ListSortOption.CREATION_DATE -> if (ascending) base.sortedBy { it.createdAt } else base.sortedByDescending { it.createdAt }
             ListSortOption.ALPHABETICAL -> if (ascending) base.sortedBy { it.title.lowercase() } else base.sortedByDescending { it.title.lowercase() }
             ListSortOption.RANKING -> if (ascending) base else base.reversed()
+        }
+    }
+
+    var selectedFilters by remember { mutableStateOf(setOf<GlyphFilter>()) }
+
+    val filteredPatterns = remember(sortedPatterns, selectedFilters, keyMap) {
+        sortedPatterns.filter { pattern ->
+            val actionStr = "${Config.ACTION_GLYPH_PATTERN_PREFIX}${pattern.id}"
+            if (selectedFilters.isEmpty()) true
+            else selectedFilters.any { filter ->
+                when (filter) {
+                    GlyphFilter.SINGLE -> keyMap.single == actionStr
+                    GlyphFilter.LONG -> keyMap.long == actionStr
+                    GlyphFilter.DOUBLE -> keyMap.double == actionStr
+                    GlyphFilter.TRIPLE -> keyMap.triple == actionStr
+                    else -> false
+                }
+            }
         }
     }
 
@@ -154,9 +186,9 @@ fun GlyphPatternsScreen(
                         },
                         actions = {
                             if (localSelectionMode) {
-                                val isAllSelected = sortedPatterns.isNotEmpty() && sortedPatterns.all { selectedPatternIds.contains(it.id) }
+                                val isAllSelected = filteredPatterns.isNotEmpty() && filteredPatterns.all { selectedPatternIds.contains(it.id) }
                                 IconButton(onClick = {
-                                    selectedPatternIds = if (isAllSelected) emptySet() else sortedPatterns.map { it.id }.toSet()
+                                    selectedPatternIds = if (isAllSelected) emptySet() else filteredPatterns.map { it.id }.toSet()
                                 }) {
                                     Icon(if (isAllSelected) Icons.Default.Deselect else Icons.Default.SelectAll, null, tint = textColor)
                                 }
@@ -209,7 +241,7 @@ fun GlyphPatternsScreen(
                         containerColor = if (useDark) Color.Gray else Color.DarkGray,
                         contentColor = Color.White,
                         modifier = Modifier.padding(
-                            bottom = if (isLandscape) 24.dp else (if (onBack != null) 24.dp else 120.dp),
+                            bottom = getScreenBottomPadding(onBack),
                             start = if (isLandscape && rotation == ViewSurface.ROTATION_270) 135.dp else 0.dp,
                             end = if (isLandscape && rotation == ViewSurface.ROTATION_90) 135.dp else 0.dp
                         )
@@ -245,70 +277,176 @@ fun GlyphPatternsScreen(
                     if (isStripeMode) 1 else 2
                 }
                 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(numColumns),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp + startPadding, 
-                        end = 16.dp + endPadding, 
-                        top = topPadding + 16.dp, 
-                        bottom = inner.calculateBottomPadding() + 16.dp + (if (isLandscape) 0.dp else (if (onBack != null) 24.dp else 120.dp))
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Box(
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    items(sortedPatterns, key = { it.id }) { pattern ->
-                        val isSelected = selectedPatternIds.contains(pattern.id)
-                        val onSelectToggle = {
-                            selectedPatternIds = if (isSelected) selectedPatternIds - pattern.id else selectedPatternIds + pattern.id
+                    LazyVerticalStaggeredGrid(
+                        state = staggeredGridState,
+                        columns = StaggeredGridCells.Fixed(numColumns),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .dragSelect(
+                                enabled = localSelectionMode,
+                                staggeredGridState = staggeredGridState,
+                                ids = filteredPatterns.map { it.id },
+                                selected = selectedPatternIds,
+                                onSelectionChange = { selectedPatternIds = it }
+                            ),
+                        contentPadding = PaddingValues(
+                            start = 16.dp + startPadding,
+                            end = 16.dp + endPadding,
+                            top = topPadding + 16.dp,
+                            bottom = inner.calculateBottomPadding() + 16.dp + (if (isLandscape) 0.dp else getScreenBottomPadding(onBack))
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalItemSpacing = 12.dp
+                    ) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            val restFilters = remember { listOf(GlyphFilter.SINGLE, GlyphFilter.LONG, GlyphFilter.DOUBLE, GlyphFilter.TRIPLE) }
+                            val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+                            val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
+                            val cardBg = if (useDark) Color.Black else Color.White
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                LazyRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(start = 75.dp, end = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    items(restFilters, key = { it.name }) { filter ->
+                                        val isSelected = selectedFilters.contains(filter)
+                                        Surface(
+                                            onClick = {
+                                                selectedFilters = if (selectedFilters.contains(filter)) {
+                                                    selectedFilters - filter
+                                                } else {
+                                                    selectedFilters + filter
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = if (isSelected) textColor else innerCardBg,
+                                            border = if (!isSelected) BorderStroke(1.dp, borderColor) else null,
+                                            modifier = Modifier.height(36.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Text(
+                                                    text = stringResource(filter.labelRes),
+                                                    color = if (isSelected) cardBg else textColor,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .fillMaxHeight()
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                0.0f to topBarBg,
+                                                0.7f to topBarBg,
+                                                1.0f to topBarBg.copy(alpha = 0f)
+                                            )
+                                        )
+                                        .padding(end = 12.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    val isSelected = selectedFilters.isEmpty()
+                                    val showCross = selectedFilters.isNotEmpty()
+
+                                    Surface(
+                                        onClick = { selectedFilters = emptySet() },
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = if (isSelected) textColor else innerCardBg,
+                                        border = if (!isSelected) BorderStroke(1.dp, borderColor) else null,
+                                        modifier = Modifier.height(36.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            if (showCross) {
+                                                Icon(Icons.Default.Close, contentDescription = null, tint = mutedColor, modifier = Modifier.size(16.dp))
+                                            } else {
+                                                Text(
+                                                    text = stringResource(GlyphFilter.ALL.labelRes),
+                                                    color = if (isSelected) cardBg else textColor,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        if (isStripeMode) {
-                            StripeMacroItem(
-                                keyMap = keyMap,
-                                macro = pattern,
-                                isSelectionMode = localSelectionMode,
-                                isSelected = isSelected,
-                                onSelectToggle = onSelectToggle,
-                                onToggle = { enabled ->
-                                    scope.launch {
-                                        val updated = pattern.copy(isEnabled = enabled)
-                                        Config.updateGlyphPattern(ctx, updated)
-                                    }
-                                },
-                                onEdit = { onEditPattern(pattern) },
-                                onDuplicate = {
-                                    val newPattern = pattern.copy(id = UUID.randomUUID().toString(), title = "${pattern.title} (копия)", createdAt = System.currentTimeMillis())
-                                    scope.launch { Config.updateGlyphPattern(ctx, newPattern) }
-                                },
-                                onDelete = {
-                                    scope.launch { Config.deleteGlyphPattern(ctx, pattern.id) }
+
+                        itemsIndexed(filteredPatterns, key = { _, pattern -> pattern.id }) { index, pattern ->
+                            val isSelected = selectedPatternIds.contains(pattern.id)
+                            val onSelectToggle = {
+                                selectedPatternIds = if (isSelected) selectedPatternIds - pattern.id else selectedPatternIds + pattern.id
+                            }
+                                if (isStripeMode) {
+                                    StripeMacroItem(
+                                        keyMap = keyMap,
+                                        macro = pattern,
+                                        isSelectionMode = localSelectionMode,
+                                        isSelected = isSelected,
+                                        onSelectToggle = onSelectToggle,
+                                        onToggle = { enabled ->
+                                            scope.launch {
+                                                val updated = pattern.copy(isEnabled = enabled)
+                                                Config.updateGlyphPattern(ctx, updated)
+                                            }
+                                        },
+                                        onEdit = { onEditPattern(pattern) },
+                                        onDuplicate = {
+                                            val newPattern = pattern.copy(id = UUID.randomUUID().toString(), title = "${pattern.title} (копия)", createdAt = System.currentTimeMillis())
+                                            scope.launch { Config.updateGlyphPattern(ctx, newPattern) }
+                                        },
+                                        onDelete = {
+                                            scope.launch { Config.deleteGlyphPattern(ctx, pattern.id) }
+                                        }
+                                    )
+                                } else {
+                                    RectangleMacroItem(
+                                        keyMap = keyMap,
+                                        macro = pattern,
+                                        isSelectionMode = localSelectionMode,
+                                        isSelected = isSelected,
+                                        onSelectToggle = onSelectToggle,
+                                        onToggle = { enabled ->
+                                            scope.launch {
+                                                val updated = pattern.copy(isEnabled = enabled)
+                                                Config.updateGlyphPattern(ctx, updated)
+                                            }
+                                        },
+                                        onEdit = { onEditPattern(pattern) },
+                                        onDuplicate = {
+                                            val newPattern = pattern.copy(id = UUID.randomUUID().toString(), title = "${pattern.title} (копия)", createdAt = System.currentTimeMillis())
+                                            scope.launch { Config.updateGlyphPattern(ctx, newPattern) }
+                                        },
+                                        onDelete = {
+                                            scope.launch { Config.deleteGlyphPattern(ctx, pattern.id) }
+                                        },
+                                        onPlay = {
+                                            GlyphController.playGlyphPattern(pattern)
+                                        }
+                                    )
                                 }
-                            )
-                        } else {
-                            RectangleMacroItem(
-                                keyMap = keyMap,
-                                macro = pattern,
-                                isSelectionMode = localSelectionMode,
-                                isSelected = isSelected,
-                                onSelectToggle = onSelectToggle,
-                                onToggle = { enabled ->
-                                    scope.launch {
-                                        val updated = pattern.copy(isEnabled = enabled)
-                                        Config.updateGlyphPattern(ctx, updated)
-                                    }
-                                },
-                                onEdit = { onEditPattern(pattern) },
-                                onDuplicate = {
-                                    val newPattern = pattern.copy(id = UUID.randomUUID().toString(), title = "${pattern.title} (копия)", createdAt = System.currentTimeMillis())
-                                    scope.launch { Config.updateGlyphPattern(ctx, newPattern) }
-                                },
-                                onDelete = {
-                                    scope.launch { Config.deleteGlyphPattern(ctx, pattern.id) }
-                                },
-                                onPlay = {
-                                    GlyphController.playGlyphPattern(pattern)
-                                }
-                            )
                         }
                     }
                 }

@@ -1,6 +1,5 @@
 package com.HojuNK.essent_all.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -62,10 +61,6 @@ fun EventPriorityScreen(
     onBack: () -> Unit,
     onSave: (List<EventRule>) -> Unit
 ) {
-    BackHandler(enabled = true) {
-        onBack()
-    }
-
     val scope = rememberCoroutineScope()
     var savedEvents by remember { mutableStateOf(keyMap.events) }
     var tempEvents by remember { mutableStateOf(keyMap.events) }
@@ -74,7 +69,9 @@ fun EventPriorityScreen(
     val categories = remember {
         listOf(
             ButtonCategory(R.string.section_essential_key, listOf(TapSlot.SINGLE, TapSlot.LONG, TapSlot.DOUBLE, TapSlot.TRIPLE)),
-            ButtonCategory(R.string.section_power_button, listOf(TapSlot.POWER_LONG)),
+            ButtonCategory(R.string.section_power_btn, listOf(TapSlot.POWER_LONG)),
+            ButtonCategory(R.string.section_corner_gesture, listOf(TapSlot.CORNER_GESTURE)),
+            ButtonCategory(R.string.section_headset_assist, listOf(TapSlot.HEADSET_ASSIST)),
             ButtonCategory(R.string.section_volume_up, listOf(TapSlot.VOL_UP_SINGLE, TapSlot.VOL_UP_LONG, TapSlot.VOL_UP_DOUBLE, TapSlot.VOL_UP_TRIPLE)),
             ButtonCategory(R.string.section_volume_down, listOf(TapSlot.VOL_DOWN_SINGLE, TapSlot.VOL_DOWN_LONG, TapSlot.VOL_DOWN_DOUBLE, TapSlot.VOL_DOWN_TRIPLE))
         )
@@ -99,8 +96,8 @@ fun EventPriorityScreen(
     val topBarBg = if (useDark) Color.Black else Color.White
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+    val cardBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF2F2F2)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
 
     Scaffold(

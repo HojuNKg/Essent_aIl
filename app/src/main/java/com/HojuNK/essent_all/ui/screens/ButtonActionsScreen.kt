@@ -17,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -40,10 +39,6 @@ fun ButtonActionsScreen(
     predictiveBackProgress: Float = 0f,
     onBack: () -> Unit
 ) {
-    BackHandler(enabled = true) {
-        onBack()
-    }
-
     var selectedSlot by remember { mutableStateOf(slots.firstOrNull() ?: TapSlot.SINGLE) }
     var picker by remember { mutableStateOf<TapSlot?>(null) }
     var showAssistantPermissionDialog by remember { mutableStateOf(false) }
@@ -57,31 +52,35 @@ fun ButtonActionsScreen(
     var showThemeForSlot by remember { mutableStateOf<TapSlot?>(null) }
     var showAutoBrightnessForSlot by remember { mutableStateOf<TapSlot?>(null) }
 
-    val configuration = LocalConfiguration.current
-    val density = LocalDensity.current
-    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
-    val translateY = predictiveBackProgress * screenHeightPx
-    val scaleVal = 1f - predictiveBackProgress * 0.08f
+    val hasPickerOpen = picker != null || showAssistantPermissionDialog || showTouchForSlot != null ||
+            showSwipeForSlot != null || showBrightnessForSlot != null || showFullAppPickerForSlot != null ||
+            showVolumeForSlot != null || showMediaForSlot != null || showUrlForSlot != null ||
+            showThemeForSlot != null || showAutoBrightnessForSlot != null
+
+    BackHandler(enabled = hasPickerOpen) {
+        picker = null
+        showAssistantPermissionDialog = false
+        showTouchForSlot = null
+        showSwipeForSlot = null
+        showBrightnessForSlot = null
+        showFullAppPickerForSlot = null
+        showVolumeForSlot = null
+        showMediaForSlot = null
+        showUrlForSlot = null
+        showThemeForSlot = null
+        showAutoBrightnessForSlot = null
+    }
 
     val useDark = com.HojuNK.essent_all.LocalUseDark.current
     val topBarBg = if (useDark) Color.Black else Color.White
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+    val cardBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF2F2F2)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
 
     Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                translationY = translateY
-                scaleX = scaleVal
-                scaleY = scaleVal
-                alpha = (1f - predictiveBackProgress * 0.5f).coerceIn(0f, 1f)
-                clip = predictiveBackProgress > 0.001f
-                shape = RoundedCornerShape(with(density) { (predictiveBackProgress * 28f).dp.toPx() }.dp)
-            },
+        modifier = Modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
                 title = { Text(title, color = textColor) },

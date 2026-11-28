@@ -3,6 +3,7 @@ package com.HojuNK.essent_all.util
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -149,6 +150,20 @@ fun Modifier.nothingNoise(amount: Float = 0.08f): Modifier = this.graphicsLayer 
 
 fun openAccessibilitySettings(ctx: Context) {
     ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+fun openOverlaySettings(ctx: Context) {
+    val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        ctx.startActivity(intent)
+    } catch (e: Exception) {
+        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+fun hasOverlayPermission(ctx: Context): Boolean {
+    return Settings.canDrawOverlays(ctx)
 }
 
 fun isAccessibilityServiceEnabled(context: Context, service: Class<*>): Boolean {
@@ -489,4 +504,11 @@ fun Modifier.aspectOf(ratio: Float, scale: Float = 1f): Modifier = layout { meas
     layout(targetWidth, targetHeight) {
         placeable.placeRelative(0, 0)
     }
+}
+
+@Composable
+fun getScreenBottomPadding(onBack: (() -> Unit)?): androidx.compose.ui.unit.Dp {
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    return if (isLandscape) 16.dp else if (onBack != null) 16.dp else 96.dp
 }

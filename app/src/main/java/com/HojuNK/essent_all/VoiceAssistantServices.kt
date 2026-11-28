@@ -51,8 +51,11 @@ class VoiceSessionService : VoiceInteractionSessionService() {
 class VoiceAssistantSession(context: Context) : VoiceInteractionSession(context) {
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        Log.d("VoiceAssistantSession", "Power button long press session triggered!")
-        EssentialKeyService.triggerPowerLongAction(context)
+        val invocationType = args?.getInt("invocation_type", -1) ?: -1
+        Log.d("VoiceAssistantSession", "onShow triggered! invocation_type = $invocationType")
+        
+        val slot = if (invocationType == 1) TapSlot.CORNER_GESTURE else TapSlot.POWER_LONG
+        EssentialKeyService.triggerAssistantAction(context, slot)
         finish()
     }
 }

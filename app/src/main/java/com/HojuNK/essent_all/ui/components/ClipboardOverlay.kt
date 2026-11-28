@@ -1,8 +1,11 @@
 package com.HojuNK.essent_all.ui.components
+import com.HojuNK.essent_all.ui.editor.*
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
+import android.net.Uri
 import android.text.Html
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -51,6 +54,9 @@ import androidx.compose.material.icons.automirrored.filled.AssignmentReturn
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Image
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -67,7 +73,11 @@ import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SwapHoriz
+import com.HojuNK.essent_all.ClipboardConvertPreferences
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.*
@@ -82,6 +92,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -140,21 +151,47 @@ enum class ClipboardOverlayState {
     EXPANDED   // ~90% screen height
 }
 
-enum class FormatType {
-    BOLD, ITALIC, UNDERLINE, COLOR, SIZE, FONT, CLEAR
-}
-
 enum class NoteFilter(val title: String) {
     ALL("Все"),
     CLIPBOARD("Буфер"),
     NOTES("Заметки"),
+    PINNED("Закрепленное"),
+    UNPINNED("Незакрепленное"),
     FAVORITES("Избранное"),
+    NOT_FAVORITES("Неизбранное"),
+    WITH_PHOTO("С фото"),
+    WITHOUT_PHOTO("Без фото"),
     LINKS("Ссылки"),
     FORMATTED("С форматированием"),
     PLAIN_TEXT("Чистый текст"),
     SHORT("Короткие"),
     LONG("Длинные")
 }
+
+val noteOppositePairs = listOf(
+    Pair(NoteFilter.PINNED, NoteFilter.UNPINNED),
+    Pair(NoteFilter.FAVORITES, NoteFilter.NOT_FAVORITES),
+    Pair(NoteFilter.WITH_PHOTO, NoteFilter.WITHOUT_PHOTO),
+    Pair(NoteFilter.SHORT, NoteFilter.LONG)
+)
+
+sealed class NoteFilterItem {
+    data class Single(val filter: NoteFilter) : NoteFilterItem()
+    data class PairItem(val first: NoteFilter, val second: NoteFilter) : NoteFilterItem()
+}
+
+val noteFilterItems = listOf(
+    NoteFilterItem.Single(NoteFilter.ALL),
+    NoteFilterItem.Single(NoteFilter.CLIPBOARD),
+    NoteFilterItem.Single(NoteFilter.NOTES),
+    NoteFilterItem.PairItem(NoteFilter.PINNED, NoteFilter.UNPINNED),
+    NoteFilterItem.PairItem(NoteFilter.FAVORITES, NoteFilter.NOT_FAVORITES),
+    NoteFilterItem.PairItem(NoteFilter.WITH_PHOTO, NoteFilter.WITHOUT_PHOTO),
+    NoteFilterItem.PairItem(NoteFilter.SHORT, NoteFilter.LONG),
+    NoteFilterItem.Single(NoteFilter.LINKS),
+    NoteFilterItem.Single(NoteFilter.FORMATTED),
+    NoteFilterItem.Single(NoteFilter.PLAIN_TEXT)
+)
 
 fun hasLink(text: String): Boolean {
     val urlRegex = Regex("""(https?://|www\.)\S+""", RegexOption.IGNORE_CASE)
@@ -233,7 +270,7 @@ fun htmlToAnnotatedString(html: String): AnnotatedString {
                     val type = blockObj.optString("type", "text")
                     if (type == "text") {
                         val jsonStr = blockObj.optString("content", "")
-                        val annotated = jsonToAnnotatedStringInternal(jsonStr)
+                        val annotated = jsonToAnnotatedString(jsonStr)
                         val startOffset = sb.length
                         sb.append(annotated.text)
                         for (span in annotated.spanStyles) {
@@ -253,10 +290,10 @@ fun htmlToAnnotatedString(html: String): AnnotatedString {
                 }
                 AnnotatedString(text = sb.toString(), spanStyles = spans)
             } else {
-                jsonToAnnotatedStringInternal(html)
+                jsonToAnnotatedString(html)
             }
         } catch (e: Exception) {
-            jsonToAnnotatedStringInternal(html)
+            jsonToAnnotatedString(html)
         }
     }
     return try {
@@ -299,76 +336,7 @@ fun htmlToAnnotatedString(html: String): AnnotatedString {
     }
 }
 
-private fun jsonToAnnotatedStringInternal(jsonStr: String): AnnotatedString {
-    if (jsonStr.isBlank()) return AnnotatedString("")
-    return try {
-        val trimmed = jsonStr.trim()
-        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-            val obj = JSONObject(trimmed)
-            val text = obj.optString("text", "")
-            val spansArr = obj.optJSONArray("spans") ?: JSONArray()
-            val spans = mutableListOf<AnnotatedString.Range<SpanStyle>>()
 
-            for (i in 0 until spansArr.length()) {
-                val spanObj = spansArr.getJSONObject(i)
-                val start = spanObj.optInt("start", 0).coerceIn(0, text.length)
-                val end = spanObj.optInt("end", 0).coerceIn(0, text.length)
-
-                val isBold = spanObj.optBoolean("bold", false)
-                val isItalic = spanObj.optBoolean("italic", false)
-                val isUnderline = spanObj.optBoolean("underline", false)
-                val fontSizeVal = spanObj.optDouble("fontSize", -1.0)
-                val fontFamilyStr = spanObj.optString("fontFamily", "")
-
-                if (start < end) {
-                    var spanStyle = SpanStyle()
-                    if (isBold) spanStyle = spanStyle.copy(fontWeight = FontWeight.Bold)
-                    if (isItalic) spanStyle = spanStyle.copy(fontStyle = FontStyle.Italic)
-                    if (isUnderline) spanStyle = spanStyle.copy(textDecoration = TextDecoration.Underline)
-
-                    val colorObj = spanObj.opt("color")
-                    if (colorObj != null) {
-                        try {
-                            val colorVal = when (colorObj) {
-                                is Number -> Color(colorObj.toLong().toULong())
-                                is String -> {
-                                    if (colorObj.startsWith("#")) Color(android.graphics.Color.parseColor(colorObj))
-                                    else colorObj.toLongOrNull()?.let { Color(it.toULong()) } ?: Color.Unspecified
-                                }
-                                else -> Color.Unspecified
-                            }
-                            if (colorVal != Color.Unspecified) {
-                                spanStyle = spanStyle.copy(color = colorVal)
-                            }
-                        } catch (e: Exception) {}
-                    }
-
-                    if (fontSizeVal > 0) {
-                        spanStyle = spanStyle.copy(fontSize = fontSizeVal.toFloat().sp)
-                    }
-                    if (fontFamilyStr.isNotEmpty()) {
-                        val fontFamily = FontManager.getFontFamilyById(fontFamilyStr)
-                        if (fontFamily != null) {
-                            spanStyle = spanStyle.copy(fontFamily = fontFamily)
-                        }
-                    }
-
-                    spans.add(AnnotatedString.Range(spanStyle, start, end))
-                }
-            }
-            AnnotatedString(text = text, spanStyles = spans)
-        } else {
-            AnnotatedString(jsonStr)
-        }
-    } catch (e: Exception) {
-        try {
-            val obj = JSONObject(jsonStr)
-            AnnotatedString(obj.optString("text", jsonStr))
-        } catch (e2: Exception) {
-            AnnotatedString(jsonStr.replace(Regex("""<[^>]+>"""), ""))
-        }
-    }
-}
 
 fun annotatedStringToHtml(annotatedString: AnnotatedString): String {
     val text = annotatedString.text
@@ -449,10 +417,7 @@ fun BlinkingCaretAtRect(rect: Rect) {
     )
 }
 
-sealed interface NoteBlockItem {
-    data class TextBlock(val textFieldValue: TextFieldValue = TextFieldValue()) : NoteBlockItem
-    data class ImageBlock(val path: String, val isThumbnail: Boolean = false) : NoteBlockItem
-}
+
 
 sealed interface OverlayRenderGroup {
     data class Single(val index: Int, val block: NoteBlockItem) : OverlayRenderGroup
@@ -485,114 +450,7 @@ fun groupBlocksForOverlay(blocks: List<NoteBlockItem>): List<OverlayRenderGroup>
     return result
 }
 
-fun parseNoteContentToBlocks(content: String): List<NoteBlockItem> {
-    val blocks = mutableListOf<NoteBlockItem>()
-    if (content.trim().startsWith("{") && content.trim().endsWith("}")) {
-        try {
-            val rootObj = JSONObject(content)
-            val blocksArr = rootObj.optJSONArray("blocks")
-            if (blocksArr != null) {
-                for (i in 0 until blocksArr.length()) {
-                    val blockObj = blocksArr.getJSONObject(i)
-                    val type = blockObj.optString("type", "text")
-                    if (type == "image") {
-                        val path = blockObj.optString("path", "")
-                        val isThumb = blockObj.optBoolean("thumb", false)
-                        if (path.isNotEmpty()) {
-                            blocks.add(NoteBlockItem.ImageBlock(path = path, isThumbnail = isThumb))
-                        }
-                    } else {
-                        val jsonStr = blockObj.optString("content", "")
-                        val annotated = jsonToAnnotatedStringInternal(jsonStr)
-                        blocks.add(NoteBlockItem.TextBlock(textFieldValue = TextFieldValue(annotatedString = annotated)))
-                    }
-                }
-            }
-        } catch (e: Exception) {}
-    }
 
-    if (blocks.isEmpty()) {
-        val regex = Regex("""<img src="file://([^"]+)"(?:\s+data-thumb="(true|false)")?\s*/?>""")
-        var lastIndex = 0
-        regex.findAll(content).forEach { matchResult ->
-            val textBefore = content.substring(lastIndex, matchResult.range.first)
-            if (textBefore.isNotBlank()) {
-                blocks.add(
-                    NoteBlockItem.TextBlock(
-                        textFieldValue = TextFieldValue(annotatedString = htmlToAnnotatedString(textBefore))
-                    )
-                )
-            }
-            val imgPath = matchResult.groupValues[1]
-            val isThumb = matchResult.groupValues.getOrNull(2) == "true"
-            if (imgPath.isNotEmpty()) {
-                blocks.add(NoteBlockItem.ImageBlock(path = imgPath, isThumbnail = isThumb))
-            }
-            lastIndex = matchResult.range.last + 1
-        }
-        if (lastIndex < content.length) {
-            val remainingText = content.substring(lastIndex)
-            if (remainingText.isNotBlank()) {
-                blocks.add(
-                    NoteBlockItem.TextBlock(
-                        textFieldValue = TextFieldValue(annotatedString = htmlToAnnotatedString(remainingText))
-                    )
-                )
-            }
-        }
-        if (blocks.isEmpty()) {
-            blocks.add(NoteBlockItem.TextBlock(textFieldValue = TextFieldValue(annotatedString = htmlToAnnotatedString(content))))
-        }
-    }
-    return blocks
-}
-
-fun buildContentFromBlocks(blocks: List<NoteBlockItem>): String {
-    val rootObj = JSONObject()
-    val blocksArr = JSONArray()
-    blocks.forEach { block ->
-        val blockObj = JSONObject()
-        when (block) {
-            is NoteBlockItem.TextBlock -> {
-                blockObj.put("type", "text")
-                blockObj.put("content", annotatedStringToJson(block.textFieldValue.annotatedString))
-            }
-            is NoteBlockItem.ImageBlock -> {
-                blockObj.put("type", "image")
-                blockObj.put("path", block.path)
-                blockObj.put("thumb", block.isThumbnail)
-            }
-        }
-        blocksArr.put(blockObj)
-    }
-    rootObj.put("blocks", blocksArr)
-    return rootObj.toString()
-}
-
-fun annotatedStringToJson(annotated: AnnotatedString): String {
-    val obj = JSONObject()
-    obj.put("text", annotated.text)
-    val spansArr = JSONArray()
-    annotated.spanStyles.forEach { span ->
-        val spanObj = JSONObject()
-        spanObj.put("start", span.start)
-        spanObj.put("end", span.end)
-        spanObj.put("color", span.item.color.value.toLong())
-        if (span.item.fontSize != TextUnit.Unspecified) {
-            spanObj.put("fontSize", span.item.fontSize.value.toDouble())
-        }
-        spanObj.put("bold", span.item.fontWeight == FontWeight.Bold)
-        spanObj.put("italic", span.item.fontStyle == FontStyle.Italic)
-        spanObj.put("underline", span.item.textDecoration?.contains(TextDecoration.Underline) == true)
-        val fontId = FontManager.getFontIdByFamily(span.item.fontFamily)
-        if (fontId.isNotEmpty()) {
-            spanObj.put("fontFamily", fontId)
-        }
-        spansArr.put(spanObj)
-    }
-    obj.put("spans", spansArr)
-    return obj.toString()
-}
 
 @Composable
 fun OverlayBlocksRenderer(
@@ -604,7 +462,8 @@ fun OverlayBlocksRenderer(
     onBlocksChanged: (List<NoteBlockItem>) -> Unit = {},
     focusRequester: FocusRequester? = null,
     onTapTextToEdit: () -> Unit = {},
-    onSelectionChanged: (TextRange) -> Unit = {}
+    onSelectionChanged: (TextRange) -> Unit = {},
+    onFocusBlock: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val blocks = blocksList ?: parseNoteContentToBlocks(content)
@@ -624,20 +483,7 @@ fun OverlayBlocksRenderer(
                             RichAndroidTextField(
                                 textFieldValue = block.textFieldValue,
                                 onValueChange = { newTfv ->
-                                    val updatedTfv = preserveSpansOnTextChange(block.textFieldValue.annotatedString, newTfv)
-                                    val structuredValue = handleEnterAndAutoStructure(block.textFieldValue, updatedTfv)
-                                    val renumberedText = renumberLinesIfNeeded(structuredValue.text)
-                                    val finalTfv = if (renumberedText != structuredValue.text) {
-                                        structuredValue.copy(
-                                            annotatedString = formatCheckboxesInAnnotatedString(
-                                                AnnotatedString(text = renumberedText, spanStyles = structuredValue.annotatedString.spanStyles)
-                                            )
-                                        )
-                                    } else {
-                                        structuredValue.copy(
-                                            annotatedString = formatCheckboxesInAnnotatedString(structuredValue.annotatedString)
-                                        )
-                                    }
+                                    val finalTfv = processTextChange(block.textFieldValue, newTfv)
                                     val mutable = blocks.toMutableList()
                                     mutable[idx] = block.copy(textFieldValue = finalTfv)
                                     onBlocksChanged(mutable)
@@ -645,9 +491,13 @@ fun OverlayBlocksRenderer(
                                 onSelectionChanged = { range ->
                                     onSelectionChanged(range)
                                 },
+                                onFocused = {
+                                    onFocusBlock(idx)
+                                    onSelectionChanged(block.textFieldValue.selection)
+                                },
                                 readOnly = !isEditing,
                                 onImageReceived = { uri ->
-                                    val path = copyUriToInternalStorage(context, uri)
+                                    val path = copyUriToInternalStorage(context, uri, isClipboard = true)
                                     if (path != null) {
                                         val mutable = blocks.toMutableList()
                                         mutable.add(idx + 1, NoteBlockItem.ImageBlock(path = path))
@@ -661,17 +511,8 @@ fun OverlayBlocksRenderer(
                                     }
                                 },
                                 onToggleCheckboxAtLine = { lineIdx ->
-                                    val text = block.textFieldValue.text
-                                    val lines = text.split("\n").toMutableList()
-                                    if (lineIdx in lines.indices) {
-                                        val line = lines[lineIdx]
-                                        if (line.startsWith("☐")) {
-                                            lines[lineIdx] = line.replaceFirst("☐", "☑")
-                                        } else if (line.startsWith("☑")) {
-                                            lines[lineIdx] = line.replaceFirst("☑", "☐")
-                                        }
-                                        val newText = lines.joinToString("\n")
-                                        val newTfv = block.textFieldValue.copy(text = newText)
+                                    val newTfv = toggleCheckboxAtLine(block.textFieldValue, lineIdx)
+                                    if (newTfv !== block.textFieldValue) {
                                         val mutable = blocks.toMutableList()
                                         mutable[idx] = block.copy(textFieldValue = newTfv)
                                         onBlocksChanged(mutable)
@@ -839,142 +680,7 @@ fun preserveSpansOnTextChange(
     )
 }
 
-fun applyStyleToAnnotatedString(
-    current: AnnotatedString,
-    selectionStart: Int,
-    selectionEnd: Int,
-    formatType: FormatType,
-    colorValue: Color = Color.Unspecified,
-    sizeOffset: Int = 0,
-    fontFamilyValue: FontFamily? = null
-): AnnotatedString {
-    val text = current.text
-    if (text.isEmpty()) return current
 
-    val startRaw = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
-    val endRaw = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
-    val start = if (startRaw == endRaw) 0 else startRaw
-    val end = if (startRaw == endRaw) text.length else endRaw
-
-    if (start >= end) return current
-
-    if (formatType == FormatType.FONT) {
-        return applyFontToAnnotatedString(current, selectionStart, selectionEnd, fontFamilyValue)
-    }
-
-    val existingSpans = current.spanStyles.toMutableList()
-
-    if (formatType == FormatType.CLEAR) {
-        val newSpans = mutableListOf<AnnotatedString.Range<SpanStyle>>()
-        for (range in existingSpans) {
-            if (range.end <= start || range.start >= end) {
-                newSpans.add(range)
-            } else {
-                if (range.start < start) {
-                    newSpans.add(AnnotatedString.Range(range.item, range.start, start))
-                }
-                if (range.end > end) {
-                    newSpans.add(AnnotatedString.Range(range.item, end, range.end))
-                }
-            }
-        }
-        return AnnotatedString(text = text, spanStyles = mergeAdjacentSpans(newSpans))
-    }
-
-    val overlappingSpans = existingSpans.filter { it.start < end && it.end > start }
-    val isAlreadyApplied = when (formatType) {
-        FormatType.BOLD -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.fontWeight == FontWeight.Bold }
-        FormatType.ITALIC -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.fontStyle == FontStyle.Italic }
-        FormatType.UNDERLINE -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.textDecoration?.contains(TextDecoration.Underline) == true }
-        FormatType.COLOR -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.color == colorValue }
-        FormatType.SIZE -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.fontSize == (16 + sizeOffset).sp }
-        FormatType.FONT -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.fontFamily == fontFamilyValue }
-        FormatType.CLEAR -> false
-    }
-
-    val newSpans = mutableListOf<AnnotatedString.Range<SpanStyle>>()
-
-    for (range in existingSpans) {
-        val rStart = range.start
-        val rEnd = range.end
-        val style = range.item
-
-        val noOverlap = rEnd <= start || rStart >= end
-        if (noOverlap) {
-            newSpans.add(range)
-        } else {
-            if (rStart < start) {
-                newSpans.add(AnnotatedString.Range(style, rStart, start))
-            }
-            if (rEnd > end) {
-                newSpans.add(AnnotatedString.Range(style, end, rEnd))
-            }
-
-            val overlapStart = maxOf(rStart, start)
-            val overlapEnd = minOf(rEnd, end)
-
-            val modifiedStyle = when (formatType) {
-                FormatType.BOLD -> if (isAlreadyApplied) style.copy(fontWeight = null) else style.copy(fontWeight = FontWeight.Bold)
-                FormatType.ITALIC -> if (isAlreadyApplied) style.copy(fontStyle = null) else style.copy(fontStyle = FontStyle.Italic)
-                FormatType.UNDERLINE -> if (isAlreadyApplied) style.copy(textDecoration = null) else style.copy(textDecoration = TextDecoration.Underline)
-                FormatType.COLOR -> if (isAlreadyApplied) style.copy(color = Color.Unspecified) else style.copy(color = colorValue)
-                FormatType.SIZE -> if (isAlreadyApplied) style.copy(fontSize = TextUnit.Unspecified) else style.copy(fontSize = (16 + sizeOffset).sp)
-                FormatType.FONT -> if (isAlreadyApplied) style.copy(fontFamily = null) else style.copy(fontFamily = fontFamilyValue)
-                FormatType.CLEAR -> SpanStyle()
-            }
-
-            if (hasAnyAttribute(modifiedStyle)) {
-                newSpans.add(AnnotatedString.Range(modifiedStyle, overlapStart, overlapEnd))
-            }
-        }
-    }
-
-    if (!isAlreadyApplied && formatType != FormatType.CLEAR) {
-        val targetStyle = when (formatType) {
-            FormatType.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
-            FormatType.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
-            FormatType.UNDERLINE -> SpanStyle(textDecoration = TextDecoration.Underline)
-            FormatType.COLOR -> if (colorValue != Color.Unspecified) SpanStyle(color = colorValue) else null
-            FormatType.SIZE -> SpanStyle(fontSize = (16 + sizeOffset).sp)
-            FormatType.FONT -> if (fontFamilyValue != null) SpanStyle(fontFamily = fontFamilyValue) else null
-            FormatType.CLEAR -> null
-        }
-
-        if (targetStyle != null) {
-            val covered = mutableListOf<Pair<Int, Int>>()
-            for (range in existingSpans) {
-                val oStart = maxOf(range.start, start)
-                val oEnd = minOf(range.end, end)
-                if (oStart < oEnd) {
-                    covered.add(oStart to oEnd)
-                }
-            }
-            covered.sortBy { it.first }
-
-            var currentGapStart = start
-            for ((cStart, cEnd) in covered) {
-                if (cStart > currentGapStart) {
-                    newSpans.add(AnnotatedString.Range(targetStyle, currentGapStart, cStart))
-                }
-                currentGapStart = maxOf(currentGapStart, cEnd)
-            }
-            if (currentGapStart < end) {
-                newSpans.add(AnnotatedString.Range(targetStyle, currentGapStart, end))
-            }
-        }
-    }
-
-    return AnnotatedString(text = text, spanStyles = mergeAdjacentSpans(newSpans))
-}
-
-private fun hasAnyAttribute(style: SpanStyle): Boolean {
-    return style.fontWeight != null || style.fontStyle != null || style.textDecoration != null ||
-            (style.color != Color.Unspecified) || (style.fontSize != TextUnit.Unspecified) || (style.fontFamily != null)
-}
-
-private fun mergeAdjacentSpans(spans: List<AnnotatedString.Range<SpanStyle>>): List<AnnotatedString.Range<SpanStyle>> {
-    return spans.filter { it.start < it.end && hasAnyAttribute(it.item) }
-}
 
 private fun formatTimestamp(timestamp: Long): String {
     return try {
@@ -1113,6 +819,10 @@ fun ClipboardOverlayContent(
     var selectedDetailItem by remember { mutableStateOf<ClipboardItem?>(null) }
     var isEditingDetail by remember { mutableStateOf(false) }
 
+    var showOverlayConvertDialog by remember { mutableStateOf(false) }
+    var pendingOverlayExitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var originalOverlayContent by remember(selectedDetailItem) { mutableStateOf(selectedDetailItem?.content ?: "") }
+
     var isCreatingNewItem by remember { mutableStateOf(false) }
 
     var history by remember {
@@ -1150,13 +860,56 @@ fun ClipboardOverlayContent(
     var undoStack by remember { mutableStateOf(listOf<List<NoteBlockItem>>()) }
     var redoStack by remember { mutableStateOf(listOf<List<NoteBlockItem>>()) }
     var lastSelectedRange by remember { mutableStateOf(TextRange.Zero) }
+    var focusedBlockIndex by remember { mutableIntStateOf(0) }
 
     var currentBlocks by remember { mutableStateOf<List<NoteBlockItem>>(emptyList()) }
+
+    fun performOverlayFinalSave(convertIsNote: Boolean, onComplete: () -> Unit) {
+        if (selectedDetailItem != null) {
+            val currentContent = buildContentFromBlocks(currentBlocks)
+            if (currentContent.isNotBlank()) {
+                val updatedItem = selectedDetailItem!!.copy(
+                    content = currentContent,
+                    isNote = convertIsNote
+                )
+                ClipboardHistoryManager.updateItem(context, updatedItem)
+                history = ClipboardHistoryManager.getHistory(context)
+                selectedDetailItem = updatedItem
+                originalOverlayContent = currentContent
+                isEditingDetail = false
+            }
+        }
+        onComplete()
+    }
+
+    fun requestOverlaySaveAndExit(onComplete: () -> Unit) {
+        if (!isEditingDetail || selectedDetailItem == null) {
+            onComplete()
+            return
+        }
+
+        val currentContent = buildContentFromBlocks(currentBlocks)
+        val hasContentChanged = currentContent != originalOverlayContent
+        val isFromClipboard = !selectedDetailItem!!.isNote
+
+        if (isFromClipboard && hasContentChanged) {
+            if (ClipboardConvertPreferences.getDontAsk(context)) {
+                val shouldConvert = ClipboardConvertPreferences.getAlwaysConvert(context)
+                performOverlayFinalSave(shouldConvert, onComplete)
+            } else {
+                pendingOverlayExitAction = onComplete
+                showOverlayConvertDialog = true
+            }
+        } else {
+            performOverlayFinalSave(selectedDetailItem!!.isNote, onComplete)
+        }
+    }
 
     LaunchedEffect(isEditingDetail, isCreatingNewItem, selectedDetailItem) {
         showColorPalette = false
         showSizeMenu = false
         showFontMenu = false
+        focusedBlockIndex = 0
         if (isEditingDetail && selectedDetailItem != null) {
             currentBlocks = parseNoteContentToBlocks(selectedDetailItem!!.content)
         } else if (isCreatingNewItem) {
@@ -1183,14 +936,15 @@ fun ClipboardOverlayContent(
                 currentBlocks = listOf(NoteBlockItem.TextBlock())
             }
             val mutableBlocks = currentBlocks.toMutableList()
-            val textBlockIdx = mutableBlocks.indexOfFirst { it is NoteBlockItem.TextBlock }
+            val textBlockIdx = focusedBlockIndex.takeIf { it in mutableBlocks.indices && mutableBlocks[it] is NoteBlockItem.TextBlock }
+                ?: mutableBlocks.indexOfFirst { it is NoteBlockItem.TextBlock }
             if (textBlockIdx != -1) {
                 val tb = mutableBlocks[textBlockIdx] as NoteBlockItem.TextBlock
                 val tfv = tb.textFieldValue
-                val newAnnotated = applyStyleToAnnotatedString(
+                val newAnnotated = applyStyleToNotesString(
                     current = tfv.annotatedString,
-                    selectionStart = lastSelectedRange.start,
-                    selectionEnd = lastSelectedRange.end,
+                    selectionStart = tfv.selection.start,
+                    selectionEnd = tfv.selection.end,
                     formatType = formatType,
                     colorValue = colorValue,
                     sizeOffset = sizeOffset,
@@ -1258,9 +1012,11 @@ fun ClipboardOverlayContent(
 
     val backDispatcherOwner = LocalOnBackPressedDispatcherOwner.current
     if (backDispatcherOwner != null) {
-        val isBackActive = isSearchActive || selectedDetailItem != null || isCreatingNewItem || isCustomizableMode || isMinimizedToCircle || showSettingsMenu
+        val isBackActive = isSearchActive || selectedDetailItem != null || isCreatingNewItem || isCustomizableMode || isMinimizedToCircle || showSettingsMenu || showOverlayConvertDialog
         BackHandler(enabled = isBackActive) {
-            if (showSettingsMenu) {
+            if (showOverlayConvertDialog) {
+                showOverlayConvertDialog = false
+            } else if (showSettingsMenu) {
                 showSettingsMenu = false
             } else if (isMinimizedToCircle) {
                 isMinimizedToCircle = false
@@ -1268,7 +1024,7 @@ fun ClipboardOverlayContent(
                 isCustomizableMode = false
                 isCornerResizeActive = false
             } else if (isEditingDetail) {
-                isEditingDetail = false
+                requestOverlaySaveAndExit(onComplete = { isEditingDetail = false })
             } else if (selectedDetailItem != null) {
                 selectedDetailItem = null
             } else if (isCreatingNewItem) {
@@ -1333,31 +1089,61 @@ fun ClipboardOverlayContent(
         var items = displayItems
 
         if (selectedFilters.isNotEmpty()) {
+            val additiveFilters = selectedFilters.filter { filter ->
+                noteOppositePairs.none { it.first == filter || it.second == filter } && filter != NoteFilter.ALL
+            }
+            val activeOppositePairs = noteOppositePairs.filter { pair ->
+                selectedFilters.contains(pair.first) || selectedFilters.contains(pair.second)
+            }
+
             items = items.filter { item ->
-                var matches = true
-                for (filter in selectedFilters) {
-                    val pass = when (filter) {
-                        NoteFilter.ALL -> true
+                val matchesAdditive = additiveFilters.isEmpty() || additiveFilters.any { filter ->
+                    when (filter) {
                         NoteFilter.CLIPBOARD -> !item.isNote
                         NoteFilter.NOTES -> item.isNote
-                        NoteFilter.FAVORITES -> item.isPinned
                         NoteFilter.LINKS -> hasLink(item.content)
                         NoteFilter.FORMATTED -> hasFormatting(item.content)
                         NoteFilter.PLAIN_TEXT -> !hasFormatting(item.content)
-                        NoteFilter.SHORT -> stripHtmlAndStructures(item.content).lines().filter { l -> l.isNotBlank() }.size <= 5
-                        NoteFilter.LONG -> stripHtmlAndStructures(item.content).lines().filter { l -> l.isNotBlank() }.size > 5
-                    }
-                    if (!pass) {
-                        matches = false
-                        break
+                        else -> false
                     }
                 }
-                matches
+
+                val matchesOpposite = activeOppositePairs.all { pair ->
+                    val (a, b) = pair
+                    if (selectedFilters.contains(a)) {
+                        when (a) {
+                            NoteFilter.PINNED -> item.isFixed
+                            NoteFilter.FAVORITES -> item.isPinned
+                            NoteFilter.WITH_PHOTO -> extractCardImageInfo(item).isImage
+                            NoteFilter.SHORT -> stripHtmlAndStructures(item.content).lines().filter { l -> l.isNotBlank() }.size <= 5
+                            else -> true
+                        }
+                    } else if (selectedFilters.contains(b)) {
+                        when (b) {
+                            NoteFilter.UNPINNED -> !item.isFixed
+                            NoteFilter.NOT_FAVORITES -> !item.isPinned
+                            NoteFilter.WITHOUT_PHOTO -> !extractCardImageInfo(item).isImage
+                            NoteFilter.LONG -> stripHtmlAndStructures(item.content).lines().filter { l -> l.isNotBlank() }.size > 5
+                            else -> true
+                        }
+                    } else {
+                        true
+                    }
+                }
+
+                if (additiveFilters.isNotEmpty()) {
+                    matchesAdditive && matchesOpposite
+                } else {
+                    matchesOpposite
+                }
             }
         }
 
         if (searchQuery.isNotBlank()) {
-            items = items.filter { it.content.contains(searchQuery, ignoreCase = true) }
+            items = items.filter {
+                it.content.contains(searchQuery, ignoreCase = true) ||
+                extractCardImageInfo(it).title.contains(searchQuery, ignoreCase = true)
+            }
         }
 
         items
@@ -1637,7 +1423,8 @@ fun ClipboardOverlayContent(
                                     currentBlocks = newBlocks
                                 },
                                 focusRequester = focusRequester,
-                                onSelectionChanged = { range -> lastSelectedRange = range }
+                                onSelectionChanged = { range -> lastSelectedRange = range },
+                                onFocusBlock = { focusedBlockIndex = it }
                             )
 
                             LaunchedEffect(Unit) {
@@ -1661,7 +1448,7 @@ fun ClipboardOverlayContent(
                                         .background(Color(0xFF333333))
                                         .clickable {
                                             if (isEditingDetail) {
-                                                isEditingDetail = false
+                                                requestOverlaySaveAndExit(onComplete = { isEditingDetail = false })
                                             } else {
                                                 selectedDetailItem = null
                                             }
@@ -1692,14 +1479,7 @@ fun ClipboardOverlayContent(
                                             .clip(CircleShape)
                                             .background(Color.White)
                                             .clickable {
-                                                val finalContent = buildContentFromBlocks(currentBlocks)
-                                                if (finalContent.isNotBlank()) {
-                                                    val updatedItem = item.copy(content = finalContent)
-                                                    ClipboardHistoryManager.updateItem(context, updatedItem)
-                                                    history = ClipboardHistoryManager.getHistory(context)
-                                                    selectedDetailItem = updatedItem
-                                                    isEditingDetail = false
-                                                }
+                                                requestOverlaySaveAndExit(onComplete = {})
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -1719,6 +1499,7 @@ fun ClipboardOverlayContent(
                                             .clickable {
                                                 overlayState = ClipboardOverlayState.EXPANDED
                                                 currentBlocks = parseNoteContentToBlocks(item.content)
+                                                originalOverlayContent = item.content
                                                 isEditingDetail = true
                                             },
                                         contentAlignment = Alignment.Center
@@ -1747,7 +1528,8 @@ fun ClipboardOverlayContent(
                                         currentBlocks = newBlocks
                                     },
                                     focusRequester = focusRequester,
-                                    onSelectionChanged = { range -> lastSelectedRange = range }
+                                    onSelectionChanged = { range -> lastSelectedRange = range },
+                                    onFocusBlock = { focusedBlockIndex = it }
                                 )
 
                                 LaunchedEffect(Unit) {
@@ -1918,17 +1700,139 @@ fun ClipboardOverlayContent(
                                             shape = RoundedCornerShape(14.dp)
                                         )
                                     } else {
-                                        LazyRow(
+                                        val restItems = remember { noteFilterItems.filter { it !is NoteFilterItem.Single || it.filter != NoteFilter.ALL } }
+
+                                        Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(44.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            contentAlignment = Alignment.CenterStart
                                         ) {
-                                            items(NoteFilter.entries.toTypedArray(), key = { it.name }) { filter ->
-                                                val isAll = filter == NoteFilter.ALL
-                                                val isSelected = if (isAll) selectedFilters.isEmpty() else selectedFilters.contains(filter)
-                                                val showCross = isAll && selectedFilters.isNotEmpty()
+                                            LazyRow(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentPadding = PaddingValues(start = 75.dp, end = 16.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                items(restItems, key = { 
+                                                    when(it) {
+                                                        is NoteFilterItem.Single -> it.filter.name
+                                                        is NoteFilterItem.PairItem -> "${it.first.name}_${it.second.name}"
+                                                    }
+                                                }) { item ->
+                                                    val toggleFilter: (NoteFilter) -> Unit = { filter ->
+                                                        val oppositePair = noteOppositePairs.find { it.first == filter || it.second == filter }
+                                                        if (oppositePair != null) {
+                                                            val (a, b) = oppositePair
+                                                            selectedFilters = if (selectedFilters.contains(filter)) {
+                                                                selectedFilters - filter
+                                                            } else {
+                                                                selectedFilters - a - b + filter
+                                                            }
+                                                        } else {
+                                                            selectedFilters = if (selectedFilters.contains(filter)) {
+                                                                selectedFilters - filter
+                                                            } else {
+                                                                selectedFilters + filter
+                                                            }
+                                                        }
+                                                    }
+
+                                                    when (item) {
+                                                        is NoteFilterItem.Single -> {
+                                                            val filter = item.filter
+                                                            val isSelected = selectedFilters.contains(filter)
+
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .height(34.dp)
+                                                                    .clip(RoundedCornerShape(20.dp))
+                                                                    .background(if (isSelected) Color.White else Color(0xFF1E1E1E))
+                                                                    .border(1.dp, if (isSelected) Color.White else Color(0xFF333333), RoundedCornerShape(20.dp))
+                                                                    .clickable { toggleFilter(filter) }
+                                                                    .padding(horizontal = 14.dp),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Text(
+                                                                    text = filter.title,
+                                                                    color = if (isSelected) Color.Black else Color.White,
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                                )
+                                                            }
+                                                        }
+                                                        is NoteFilterItem.PairItem -> {
+                                                            val (a, b) = item
+                                                            val isASelected = selectedFilters.contains(a)
+                                                            val isBSelected = selectedFilters.contains(b)
+
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .height(34.dp)
+                                                                    .clip(RoundedCornerShape(20.dp))
+                                                                    .background(Color(0xFF1E1E1E))
+                                                                    .border(1.dp, Color(0xFF333333), RoundedCornerShape(20.dp)),
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .fillMaxHeight()
+                                                                        .clickable { toggleFilter(a) }
+                                                                        .background(if (isASelected) Color.White else Color.Transparent)
+                                                                        .padding(horizontal = 10.dp),
+                                                                    contentAlignment = Alignment.Center
+                                                                ) {
+                                                                    Text(
+                                                                        text = a.title,
+                                                                        color = if (isASelected) Color.Black else Color.White,
+                                                                        fontSize = 12.sp,
+                                                                        fontWeight = if (isASelected) FontWeight.Bold else FontWeight.Normal
+                                                                    )
+                                                                }
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .width(1.dp)
+                                                                        .fillMaxHeight(0.6f)
+                                                                        .background(Color.Gray.copy(alpha = 0.5f))
+                                                                )
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .fillMaxHeight()
+                                                                        .clickable { toggleFilter(b) }
+                                                                        .background(if (isBSelected) Color.White else Color.Transparent)
+                                                                        .padding(horizontal = 10.dp),
+                                                                    contentAlignment = Alignment.Center
+                                                                ) {
+                                                                    Text(
+                                                                        text = b.title,
+                                                                        color = if (isBSelected) Color.Black else Color.White,
+                                                                        fontSize = 12.sp,
+                                                                        fontWeight = if (isBSelected) FontWeight.Bold else FontWeight.Normal
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Fixed All button on the left
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterStart)
+                                                    .fillMaxHeight()
+                                                    .background(
+                                                        Brush.horizontalGradient(
+                                                            0.0f to darkBg,
+                                                            0.7f to darkBg,
+                                                            1.0f to darkBg.copy(alpha = 0f)
+                                                        )
+                                                    )
+                                                    .padding(end = 10.dp),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                val isSelected = selectedFilters.isEmpty()
+                                                val showCross = selectedFilters.isNotEmpty()
 
                                                 Box(
                                                     modifier = Modifier
@@ -1936,17 +1840,7 @@ fun ClipboardOverlayContent(
                                                         .clip(RoundedCornerShape(20.dp))
                                                         .background(if (isSelected) Color.White else Color(0xFF1E1E1E))
                                                         .border(1.dp, if (isSelected) Color.White else Color(0xFF333333), RoundedCornerShape(20.dp))
-                                                        .clickable {
-                                                            if (isAll) {
-                                                                selectedFilters = emptySet()
-                                                            } else {
-                                                                selectedFilters = if (selectedFilters.contains(filter)) {
-                                                                    selectedFilters - filter
-                                                                } else {
-                                                                    selectedFilters + filter
-                                                                }
-                                                            }
-                                                        }
+                                                        .clickable { selectedFilters = emptySet() }
                                                         .padding(horizontal = 14.dp),
                                                     contentAlignment = Alignment.Center
                                                 ) {
@@ -1963,7 +1857,7 @@ fun ClipboardOverlayContent(
                                                             )
                                                         } else {
                                                             Text(
-                                                                text = filter.title,
+                                                                text = NoteFilter.ALL.title,
                                                                 color = if (isSelected) Color.Black else Color.White,
                                                                 fontSize = 12.sp,
                                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
@@ -1993,12 +1887,87 @@ fun ClipboardOverlayContent(
                                     )
                                 }
                             } else {
+                                val pinnedNotes = remember(filteredItems) {
+                                    filteredItems.filter { it.isFixed }
+                                }
                                 LazyColumn(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    if (pinnedNotes.isNotEmpty()) {
+                                        item(key = "pinned_header") {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PushPin,
+                                                    contentDescription = "Pinned",
+                                                    tint = yellowColor,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Закрепленное",
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+
+                                        items(pinnedNotes, key = { "pinned_${it.id}" }) { item ->
+                                            ClipboardCard(
+                                                item = item,
+                                                showStarIcon = !selectedFilters.contains(NoteFilter.FAVORITES),
+                                                showPinIcon = !selectedFilters.contains(NoteFilter.PINNED),
+                                                isMenuExpanded = expandedMenuItemId == "pinned_${item.id}",
+                                                onToggleMenu = {
+                                                    expandedMenuItemId = if (expandedMenuItemId == "pinned_${item.id}") null else "pinned_${item.id}"
+                                                },
+                                                onTap = {
+                                                    expandedMenuItemId = null
+                                                    selectedDetailItem = item
+                                                    isEditingDetail = false
+                                                },
+                                                onCopy = {
+                                                    expandedMenuItemId = null
+                                                    ClipboardHistoryManager.copyToClipboard(context, item)
+                                                    Toast.makeText(context, R.string.copied_to_clipboard, Toast.LENGTH_SHORT).show()
+                                                },
+                                                onPaste = {
+                                                    expandedMenuItemId = null
+                                                    onPasteItem(item.content)
+                                                },
+                                                onDelete = {
+                                                    expandedMenuItemId = null
+                                                    ClipboardHistoryManager.removeItem(context, item.id)
+                                                    history = ClipboardHistoryManager.getHistory(context)
+                                                },
+                                                onPin = {
+                                                    ClipboardHistoryManager.togglePin(context, item.id)
+                                                    history = ClipboardHistoryManager.getHistory(context)
+                                                },
+                                                onFixNote = {
+                                                    ClipboardHistoryManager.toggleFixed(context, item.id)
+                                                    history = ClipboardHistoryManager.getHistory(context)
+                                                }
+                                            )
+                                        }
+
+                                        item(key = "pinned_divider") {
+                                            HorizontalDivider(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                                color = Color.Gray.copy(alpha = 0.35f),
+                                                thickness = 1.dp
+                                            )
+                                        }
+                                    }
+
                                     groupedItems.forEach { (dateHeader, itemsForDate) ->
                                         item(key = "header_$dateHeader") {
                                             Text(
@@ -2013,6 +1982,7 @@ fun ClipboardOverlayContent(
                                             ClipboardCard(
                                                 item = item,
                                                 showStarIcon = !selectedFilters.contains(NoteFilter.FAVORITES),
+                                                showPinIcon = !selectedFilters.contains(NoteFilter.PINNED),
                                                 isMenuExpanded = expandedMenuItemId == item.id,
                                                 onToggleMenu = {
                                                     expandedMenuItemId = if (expandedMenuItemId == item.id) null else item.id
@@ -2038,6 +2008,10 @@ fun ClipboardOverlayContent(
                                                 },
                                                 onPin = {
                                                     ClipboardHistoryManager.togglePin(context, item.id)
+                                                    history = ClipboardHistoryManager.getHistory(context)
+                                                },
+                                                onFixNote = {
+                                                    ClipboardHistoryManager.toggleFixed(context, item.id)
                                                     history = ClipboardHistoryManager.getHistory(context)
                                                 }
                                             )
@@ -2080,10 +2054,11 @@ fun ClipboardOverlayContent(
                                 onSelectType = { selectedType ->
                                     activeStructureType = selectedType
                                     val mutable = currentBlocks.toMutableList()
-                                    val targetIdx = mutable.indexOfFirst { it is NoteBlockItem.TextBlock }
+                                    val targetIdx = focusedBlockIndex.takeIf { it in mutable.indices && mutable[it] is NoteBlockItem.TextBlock }
+                                        ?: mutable.indexOfFirst { it is NoteBlockItem.TextBlock }
                                     if (targetIdx >= 0) {
                                         val block = mutable[targetIdx] as NoteBlockItem.TextBlock
-                                        val newTfv = applyStructureToTextBlock(block.textFieldValue, selectedType)
+                                        val newTfv = applyStructureToTextBlock(block.textFieldValue, selectedType, block.textFieldValue.selection.start, block.textFieldValue.selection.end)
                                         mutable[targetIdx] = block.copy(textFieldValue = newTfv)
                                         currentBlocks = mutable
                                     }
@@ -2570,6 +2545,118 @@ fun ClipboardOverlayContent(
                 }
             }
         }
+
+        if (showOverlayConvertDialog) {
+            OverlayConvertClipboardDialog(
+                onDismiss = { showOverlayConvertDialog = false },
+                onConfirm = { rememberChoice, convert ->
+                    showOverlayConvertDialog = false
+                    if (rememberChoice) {
+                        ClipboardConvertPreferences.setPreference(context, dontAsk = true, convert = convert)
+                    }
+                    performOverlayFinalSave(convertIsNote = convert, onComplete = {
+                        pendingOverlayExitAction?.invoke()
+                        pendingOverlayExitAction = null
+                    })
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun OverlayConvertClipboardDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (rememberChoice: Boolean, convert: Boolean) -> Unit
+) {
+    var dontAskAgain by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.75f))
+            .clickable(enabled = true, onClick = onDismiss)
+            .padding(16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = Color(0xFF1A1A1A),
+            border = BorderStroke(1.dp, Color(0xFF333333)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.SwapHoriz,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(48.dp)
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "Перевод в заметки",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Сохранить и перевести текст из буфера обмена в заметки (влияет лишь на фильтры)",
+                    color = Color.Gray,
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(24.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { dontAskAgain = !dontAskAgain },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Checkbox(
+                        checked = dontAskAgain,
+                        onCheckedChange = { dontAskAgain = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = Color.White,
+                            uncheckedColor = Color.Gray,
+                            checkmarkColor = Color.Black
+                        )
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Запомнить выбор и больше не спрашивать",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
+                Spacer(Modifier.height(24.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Button(
+                        onClick = { onConfirm(dontAskAgain, false) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray, contentColor = Color.White)
+                    ) {
+                        Text("Оставить")
+                    }
+                    Button(
+                        onClick = { onConfirm(dontAskAgain, true) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                    ) {
+                        Text("Перевести", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2601,13 +2688,162 @@ fun extractCleanNoteText(content: String): AnnotatedString {
     return htmlToAnnotatedString(content)
 }
 
+data class CardImageInfo(
+    val isImage: Boolean,
+    val imagePath: String?,
+    val title: String,
+    val totalImageCount: Int = 1,
+    val isImageFirst: Boolean = true
+)
+
+fun extractCardImageInfo(item: ClipboardItem): CardImageInfo {
+    val content = item.content.trim()
+    var imagePath: String? = null
+    val texts = mutableListOf<String>()
+    var imageCount = 0
+    var isImageFirst = true
+
+    if (content.startsWith("{") && content.endsWith("}")) {
+        try {
+            val blocks = parseNoteContentToBlocks(content)
+            var firstBlockDetermined = false
+            for (block in blocks) {
+                when (block) {
+                    is NoteBlockItem.ImageBlock -> {
+                        imageCount++
+                        if (imagePath == null && block.path.isNotBlank()) {
+                            imagePath = block.path
+                        }
+                        if (!firstBlockDetermined) {
+                            isImageFirst = true
+                            firstBlockDetermined = true
+                        }
+                    }
+                    is NoteBlockItem.TextBlock -> {
+                        val txt = block.textFieldValue.annotatedString.text.trim()
+                        if (txt.isNotBlank()) {
+                            texts.add(txt)
+                            if (!firstBlockDetermined) {
+                                isImageFirst = false
+                                firstBlockDetermined = true
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {}
+    }
+
+    if (imagePath == null) {
+        if (item.type == "image" || content.startsWith("content://") || content.startsWith("file://") || (content.startsWith("/") && (content.endsWith(".png", ignoreCase = true) || content.endsWith(".jpg", ignoreCase = true) || content.endsWith(".jpeg", ignoreCase = true) || content.endsWith(".webp", ignoreCase = true)))) {
+            if (!content.startsWith("{")) {
+                imagePath = content
+                imageCount = 1
+                isImageFirst = true
+            }
+        }
+    }
+
+    if (imagePath == null) {
+        val regex = Regex("""<img src="file://([^"]+)"(?:\s+data-thumb="(true|false)")?\s*/?>""")
+        val matches = regex.findAll(content).toList()
+        if (matches.isNotEmpty()) {
+            imageCount = matches.size
+            imagePath = matches.first().groupValues[1]
+            val firstMatchIndex = content.indexOf("<img")
+            val textBeforeImg = content.substring(0, firstMatchIndex.coerceAtLeast(0)).replace(Regex("""<[^>]+>"""), "").trim()
+            if (textBeforeImg.isNotBlank()) {
+                isImageFirst = false
+            } else {
+                isImageFirst = true
+            }
+            val textWithoutImg = content.replace(regex, "").replace(Regex("""<[^>]+>"""), "").trim()
+            if (textWithoutImg.isNotBlank()) {
+                texts.add(textWithoutImg)
+            }
+        }
+    }
+
+    val isImage = imagePath != null || item.type == "image"
+    if (isImage && imageCount == 0) {
+        imageCount = 1
+    }
+
+    val titleText = if (texts.isNotEmpty()) {
+        texts.joinToString("\n")
+    } else {
+        val path = imagePath ?: ""
+        when {
+            path.contains("Screenshot", ignoreCase = true) || path.contains("screenshot", ignoreCase = true) -> "Скриншот"
+            path.contains("clip", ignoreCase = true) || path.contains("gboard", ignoreCase = true) || path.contains("keyboard", ignoreCase = true) || path.contains("inputmethod", ignoreCase = true) -> "Из буфера"
+            item.type == "image" && !item.isNote && (path.startsWith("content://") || path.contains("clip")) -> "Из буфера"
+            else -> "Из галереи"
+        }
+    }
+
+    return CardImageInfo(
+        isImage = isImage,
+        imagePath = imagePath,
+        title = titleText,
+        totalImageCount = imageCount,
+        isImageFirst = isImageFirst
+    )
+}
+
+fun loadSampledBitmap(context: Context, pathOrUri: String, reqWidth: Int = 800, reqHeight: Int = 800): android.graphics.Bitmap? {
+    if (pathOrUri.isBlank()) return null
+    val cleanPath = pathOrUri.removePrefix("file://")
+    return try {
+        if (cleanPath.startsWith("content://")) {
+            val uri = Uri.parse(cleanPath)
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, options)
+            }
+            if (options.outWidth <= 0 || options.outHeight <= 0) return null
+            options.inSampleSize = calculateInSampleSize(options, reqWidth, reqHeight)
+            options.inJustDecodeBounds = false
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, options)
+            }
+        } else {
+            val file = java.io.File(cleanPath)
+            if (!file.exists()) return null
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(cleanPath, options)
+            if (options.outWidth <= 0 || options.outHeight <= 0) return null
+            options.inSampleSize = calculateInSampleSize(options, reqWidth, reqHeight)
+            options.inJustDecodeBounds = false
+            BitmapFactory.decodeFile(cleanPath, options)
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+private fun calculateInSampleSize(options: BitmapFactory.Options, reqWidth: Int, reqHeight: Int): Int {
+    val (height: Int, width: Int) = options.outHeight to options.outWidth
+    var inSampleSize = 1
+    if (height > reqHeight || width > reqWidth) {
+        val halfHeight = height / 2
+        val halfWidth = width / 2
+        while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
+            inSampleSize *= 2
+        }
+    }
+    return inSampleSize
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ClipboardCard(
     item: ClipboardItem,
     showStarIcon: Boolean = true,
+    showPinIcon: Boolean = true,
     isMenuExpanded: Boolean = false,
     isNoteStyle: Boolean = false,
+    isCardLayout: Boolean = false,
+    clickable: Boolean = true,
     maxLines: Int = 3,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
@@ -2617,99 +2853,411 @@ fun ClipboardCard(
     onCopy: () -> Unit,
     onPaste: () -> Unit,
     onDelete: () -> Unit,
-    onPin: () -> Unit
+    onPin: () -> Unit,
+    onFixNote: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    val useDark = com.HojuNK.essent_all.LocalUseDark.current
+    val cardColor = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val textColor = if (useDark) Color.White else Color.Black
+    val mutedColor = if (useDark) Color(0xFFAAAAAA) else Color(0xFF666666)
+    val borderColor = if (useDark) Color(0xFF333333) else Color.LightGray
+
+    val cardInfo = remember(item.content, item.type) {
+        extractCardImageInfo(item)
+    }
+
+    val loadedBitmapState = produceState<ImageBitmap?>(initialValue = null, key1 = cardInfo.imagePath) {
+        val path = cardInfo.imagePath
+        if (!path.isNullOrBlank()) {
+            value = withContext(Dispatchers.IO) {
+                loadSampledBitmap(context, path, 800, 800)?.asImageBitmap()
+            }
+        } else {
+            value = null
+        }
+    }
+    val loadedBitmap = loadedBitmapState.value
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .combinedClickable(
-                    onClick = {
-                        if (isSelectionMode) {
-                            onSelectToggle()
-                        } else {
-                            onTap()
-                        }
-                    },
-                    onLongClick = {
-                        if (!isSelectionMode) {
-                            onToggleMenu()
-                        }
-                    }
+                .then(
+                    if (clickable) {
+                        Modifier.combinedClickable(
+                            onClick = {
+                                if (isSelectionMode) {
+                                    onSelectToggle()
+                                } else {
+                                    onTap()
+                                }
+                            },
+                            onLongClick = {
+                                if (!isSelectionMode) {
+                                    onToggleMenu()
+                                }
+                            }
+                        )
+                    } else Modifier
                 ),
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0xFF252525),
-            border = if (isSelected) BorderStroke(2.dp, Color.White) else BorderStroke(1.dp, Color(0xFF333333))
+            shape = RoundedCornerShape(24.dp),
+            color = cardColor,
+            border = if (isSelected) BorderStroke(2.dp, textColor) else null
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (item.type == "image") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(text = "🖼️", fontSize = 22.sp)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = "Скриншот / Изображение",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = item.content,
-                                    color = Color.Gray,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+            if (cardInfo.isImage && isCardLayout) {
+                // Card layout (Grid format): 1:1 image FULL card width, with Title placed below image if image is first or no text
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (!cardInfo.isImageFirst) {
+                        // Text block comes BEFORE image block -> Title at top
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = cardInfo.title,
+                                color = textColor,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = maxLines,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isSelectionMode) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Checkbox(
+                                    checked = isSelected,
+                                    onCheckedChange = { onSelectToggle() },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = textColor,
+                                        uncheckedColor = mutedColor,
+                                        checkmarkColor = if (useDark) Color.Black else Color.White
+                                    )
                                 )
                             }
                         }
-                    } else {
-                        Text(
-                            text = htmlToAnnotatedString(item.content),
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            maxLines = maxLines,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = formatTimestamp(item.timestamp),
-                            color = Color(0xFFAAAAAA),
-                            fontSize = 11.sp
-                        )
-                        if (showStarIcon && item.isPinned) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Filled.Star,
-                                contentDescription = "Favorite",
-                                tint = Color.White,
-                                modifier = Modifier.size(12.dp)
+                    } else if (isSelectionMode) {
+                        // Image is first, but selection mode is active -> show top row with checkbox
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = { onSelectToggle() },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = textColor,
+                                    uncheckedColor = mutedColor,
+                                    checkmarkColor = if (useDark) Color.Black else Color.White
+                                )
                             )
                         }
                     }
+
+                    // Full-width 1:1 image preview (matches card outer border width)
+                    val bitmap = loadedBitmap
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(if (useDark) Color(0xFF1A1A1A) else Color(0xFFD6D6D6)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = cardInfo.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = null,
+                                    tint = mutedColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (cardInfo.title.contains("Скриншот", ignoreCase = true)) "Скриншот" else "Изображение",
+                                    color = mutedColor,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        if (cardInfo.totalImageCount > 1) {
+                            val remaining = cardInfo.totalImageCount - 1
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Black.copy(alpha = 0.75f)
+                            ) {
+                                Text(
+                                    text = "+$remaining",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (cardInfo.isImageFirst) {
+                        // Image is FIRST (or pure screenshot/copied photo): Title is placed BELOW photo, above timestamp!
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp)
+                        ) {
+                            Text(
+                                text = cardInfo.title,
+                                color = textColor,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = maxLines,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = formatTimestamp(item.timestamp),
+                                    color = mutedColor,
+                                    fontSize = 11.sp
+                                )
+                                if (showStarIcon && item.isPinned) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        contentDescription = "Favorite",
+                                        tint = textColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                if (showPinIcon && item.isFixed) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = textColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        // Text was BEFORE image: Bottom info row has timestamp & pin icon
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = formatTimestamp(item.timestamp),
+                                    color = mutedColor,
+                                    fontSize = 11.sp
+                                )
+                                if (showStarIcon && item.isPinned) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        contentDescription = "Favorite",
+                                        tint = textColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                if (showPinIcon && item.isFixed) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = textColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                if (isSelectionMode) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Checkbox(
-                        checked = isSelected,
-                        onCheckedChange = { onSelectToggle() },
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = Color.White,
-                            uncheckedColor = Color.Gray,
-                            checkmarkColor = Color.Black
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (cardInfo.isImage) {
+                        // Stripe / Overlay layout: Left column with Title & timestamp, Right side small square image preview
+                        Column(
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = cardInfo.title,
+                                color = textColor,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = maxLines,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = formatTimestamp(item.timestamp),
+                                    color = mutedColor,
+                                    fontSize = 11.sp
+                                )
+                                if (showStarIcon && item.isPinned) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        contentDescription = "Favorite",
+                                        tint = textColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                if (showPinIcon && item.isFixed) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = textColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        val bitmap = loadedBitmap
+                        val innerStripeRadius = 12.dp // Radius_inner = max(0.dp, 24.dp - 12.dp) = 12.dp
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(innerStripeRadius))
+                                .background(if (useDark) Color(0xFF1A1A1A) else Color(0xFFD6D6D6)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap,
+                                    contentDescription = cardInfo.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = null,
+                                    tint = mutedColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            if (cardInfo.totalImageCount > 1) {
+                                val remaining = cardInfo.totalImageCount - 1
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(2.dp)
+                                        .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = "+$remaining",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        // Standard text layout
+                        Column(
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            val parsedText = remember(item.content, useDark) {
+                                val annotated = htmlToAnnotatedString(item.content)
+                                if (!useDark) {
+                                    val newSpans = annotated.spanStyles.map { range ->
+                                        if (range.item.color == Color.White || range.item.color == Color(0xFFFFFFFF) || range.item.color == Color(0xFFFFFF)) {
+                                            AnnotatedString.Range(range.item.copy(color = Color.Black), range.start, range.end)
+                                        } else {
+                                            range
+                                        }
+                                    }
+                                    AnnotatedString(text = annotated.text, spanStyles = newSpans)
+                                } else {
+                                    annotated
+                                }
+                            }
+                            Text(
+                                text = parsedText,
+                                color = textColor,
+                                fontSize = 14.sp,
+                                maxLines = maxLines,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = formatTimestamp(item.timestamp),
+                                    color = mutedColor,
+                                    fontSize = 11.sp
+                                )
+                                if (showStarIcon && item.isPinned) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        contentDescription = "Favorite",
+                                        tint = textColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                if (showPinIcon && item.isFixed) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = textColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (isSelectionMode) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { onSelectToggle() },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = textColor,
+                                uncheckedColor = mutedColor,
+                                checkmarkColor = if (useDark) Color.Black else Color.White
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -2734,8 +3282,8 @@ fun ClipboardCard(
                     .fillMaxWidth()
                     .padding(top = 4.dp, start = 8.dp, end = 8.dp),
                 shape = RoundedCornerShape(12.dp),
-                color = Color(0xFF1E1E1E),
-                border = BorderStroke(1.dp, Color(0xFF333333))
+                color = if (useDark) Color(0xFF1E1E1E) else Color(0xFFF2F2F2),
+                border = BorderStroke(1.dp, borderColor)
             ) {
                 Row(
                     modifier = Modifier
@@ -2745,19 +3293,29 @@ fun ClipboardCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onCopy) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = Color.White)
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = textColor)
                     }
 
                     IconButton(onClick = onPaste) {
-                        Icon(Icons.AutoMirrored.Filled.AssignmentReturn, contentDescription = "Paste", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.AssignmentReturn, contentDescription = "Paste", tint = textColor)
                     }
 
                     IconButton(onClick = onPin) {
                         Icon(
                             imageVector = if (item.isPinned) Icons.Filled.Star else Icons.Outlined.Star,
                             contentDescription = "Favorite",
-                            tint = Color.White
+                            tint = textColor
                         )
+                    }
+
+                    if (onFixNote != null) {
+                        IconButton(onClick = onFixNote) {
+                            Icon(
+                                imageVector = if (item.isFixed) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                contentDescription = "Pin to top",
+                                tint = textColor
+                            )
+                        }
                     }
 
                     IconButton(onClick = onDelete) {

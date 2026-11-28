@@ -846,11 +846,7 @@ fun UniversalActionListContent(
                     val isExpanded = expandedActionId == action.id || isTargetMatch(action, selectedActionId)
                     val isAppPicker = action.pickerType == "app"
                     val isAppSelected = selectedActionId != null && !selectedActionId!!.startsWith("action:")
-                    val rightLabelText = when {
-                        isAppPicker -> if (isAppSelected) "изменить" else "выбрать"
-                        action.pickerType != null -> if (isExpanded) "Скрыть" else "Развернуть"
-                        else -> null
-                    }
+                    val rightLabelText: String? = null
                     RegistryActionRow(
                         label = stringResource(action.titleRes),
                         selected = false,
@@ -876,13 +872,7 @@ fun UniversalActionListContent(
                     }
                     items(items) { action ->
                         val isExpanded = expandedActionId == action.id || isTargetMatch(action, selectedActionId)
-                        val isAppPicker = action.pickerType == "app"
-                        val isAppSelected = selectedActionId != null && !selectedActionId!!.startsWith("action:")
-                        val rightLabelText = when {
-                            isAppPicker -> if (isAppSelected) "изменить" else "выбрать"
-                            action.pickerType != null -> if (isExpanded) "Скрыть" else "Развернуть"
-                            else -> null
-                        }
+                        val rightLabelText: String? = null
                         RegistryActionRow(
                             label = stringResource(action.titleRes),
                             selected = selectedActionId == action.id || isTargetMatch(action, selectedActionId),
@@ -905,11 +895,7 @@ fun UniversalActionListContent(
                     val isExpanded = expandedActionId == action.id || isTargetMatch(action, selectedActionId)
                     val isAppPicker = action.pickerType == "app"
                     val isAppSelected = selectedActionId != null && !selectedActionId!!.startsWith("action:")
-                    val rightLabelText = when {
-                        isAppPicker -> if (isAppSelected) "изменить" else "выбрать"
-                        action.pickerType != null -> if (isExpanded) "Скрыть" else "Развернуть"
-                        else -> null
-                    }
+                    val rightLabelText: String? = null
                     RegistryActionRow(
                         label = stringResource(action.titleRes),
                         selected = selectedActionId == action.id || isTargetMatch(action, selectedActionId),
@@ -1114,38 +1100,166 @@ fun GlyphPatternPickerDialog(
 }
 
 @Composable
+fun RegistryConditionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) Color(0xFF3A3A3A) else Color(0xFF242424),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+fun UniversalConditionListContent(
+    currentConditionId: String? = null,
+    onConditionSelected: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    var isSearching by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    var recentIds by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        recentIds = ConditionHistory.getRecentConditions(ctx)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Поиск условий...", color = Color.Gray) },
+            leadingIcon = { Icon(Icons.Default.Search, null, tint = Color.Gray) },
+            trailingIcon = if (searchQuery.isNotEmpty()) {
+                { IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Default.Close, null, tint = Color.Gray) } }
+            } else null,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Color(0xFF1A1A1A),
+                unfocusedContainerColor = Color(0xFF1A1A1A),
+                focusedBorderColor = Color.White,
+                unfocusedBorderColor = Color.Gray.copy(alpha = 0.5f),
+                cursorColor = Color.White
+            ),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { state ->
+                    if (state.isFocused) isSearching = true
+                }
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        val baseConditions = remember { ConditionRegistry.allConditions }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val query = searchQuery
+
+            val filteredConditions = if (query.isBlank()) {
+                baseConditions
+            } else {
+                baseConditions.filter { cond ->
+                    val title = ctx.getString(cond.titleRes)
+                    fuzzyMatch(query, title)
+                }
+            }
+
+            val handleConditionRowClick: (ConditionItem) -> Unit = { cond ->
+                ConditionHistory.addCondition(ctx, cond.id)
+                onConditionSelected(cond.id)
+            }
+
+            val recentConditions = recentIds.mapNotNull { id -> baseConditions.find { it.id == id } }
+            if (isSearching && query.isBlank() && recentConditions.size in 2..5) {
+                item {
+                    Text("⏳ Недавнее", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
+                }
+                items(recentConditions) { cond ->
+                    RegistryConditionRow(
+                        label = stringResource(cond.titleRes),
+                        selected = currentConditionId == cond.id,
+                        onClick = { handleConditionRowClick(cond) }
+                    )
+                }
+            }
+
+            if (query.isBlank()) {
+                baseConditions.groupBy { it.category }.forEach { (category, items) ->
+                    item {
+                        Text(stringResource(category.titleRes), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                    items(items) { cond ->
+                        RegistryConditionRow(
+                            label = stringResource(cond.titleRes),
+                            selected = currentConditionId == cond.id,
+                            onClick = { handleConditionRowClick(cond) }
+                        )
+                    }
+                }
+            } else {
+                items(filteredConditions) { cond ->
+                    RegistryConditionRow(
+                        label = stringResource(cond.titleRes),
+                        selected = currentConditionId == cond.id,
+                        onClick = { handleConditionRowClick(cond) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun EventConditionPickerDialog(
+    isExclusion: Boolean = false,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 6.dp, modifier = Modifier.fillMaxWidth(0.92f)) {
-            Column(Modifier.padding(vertical = 12.dp)) {
-                Text(stringResource(R.string.select_condition_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                LazyColumn(modifier = Modifier.wrapContentHeight()) {
-                    item { PickRow(stringResource(R.string.always), null, false) { onPick("condition:always") } }
-                    item { PickRow(stringResource(R.string.cond_app_label), null, false) { onPick("condition:app") } }
-                    item { PickRow(stringResource(R.string.cond_time_label), null, false) { onPick("condition:time") } }
-                    item { PickRow(stringResource(R.string.cond_rotation_label), null, false) { onPick("condition:rotation") } }
-                    item { PickRow(stringResource(R.string.cond_light_label), null, false) { onPick("condition:light") } }
-                    item { PickRow(stringResource(R.string.cond_brightness_label), null, false) { onPick("condition:brightness") } }
-                    item { PickRow(stringResource(R.string.cond_battery_label), null, false) { onPick("condition:battery") } }
-                    item { PickRow(stringResource(R.string.cond_wifi_label), null, false) { onPick("condition:wifi") } }
-                    item { PickRow(stringResource(R.string.cond_bt_label), null, false) { onPick("condition:bluetooth") } }
-                    item { PickRow(stringResource(R.string.cond_loc_label), null, false) { onPick("condition:location") } }
-                    item { PickRow(stringResource(R.string.cond_data_label), null, false) { onPick("condition:mobile_data") } }
-                    item { PickRow(stringResource(R.string.cond_charging_label), null, false) { onPick("condition:charging") } }
-                    item { PickRow(stringResource(R.string.cond_lock_label), null, false) { onPick("condition:screen_lock") } }
-                    item { PickRow(stringResource(R.string.cond_airplane_label), null, false) { onPick("condition:airplane_mode") } }
-                    item { PickRow(stringResource(R.string.cond_nfc_label), null, false) { onPick("condition:nfc") } }
-                    item { PickRow(stringResource(R.string.cond_auto_rotate_label), null, false) { onPick("condition:auto_rotate") } }
-                    item { PickRow(stringResource(R.string.cond_headphones_label), null, false) { onPick("condition:headphones") } }
-                    item { PickRow(stringResource(R.string.cond_dnd_label), null, false) { onPick("condition:dnd") } }
-                    item { PickRow(stringResource(R.string.cond_motion_label), null, false) { onPick("condition:motion") } }
-                    item { PickRow(stringResource(R.string.cond_dark_mode_label), null, false) { onPick("condition:dark_mode") } }
-                    item { PickRow(stringResource(R.string.cond_silent_label), null, false) { onPick("condition:silent_mode") } }
-                    item { PickRow(stringResource(R.string.cond_vibrate_label), null, false) { onPick("condition:vibrate_mode") } }
-                    item { PickRow(stringResource(R.string.cond_hotspot_label), null, false) { onPick("condition:hotspot") } }
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF121212),
+            modifier = Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.85f)
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Text(
+                    text = if (isExclusion) "Выберите исключение" else stringResource(R.string.select_condition_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White
+                )
+                Spacer(Modifier.height(12.dp))
+                UniversalConditionListContent(
+                    currentConditionId = null,
+                    onConditionSelected = { type ->
+                        onPick(type)
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+                    Text("Готово", color = Color.White)
                 }
             }
         }

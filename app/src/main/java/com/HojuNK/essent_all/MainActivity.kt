@@ -67,6 +67,9 @@ import kotlin.math.absoluteValue
 val LocalUseDark = compositionLocalOf { true }
 
 class MainActivity : ComponentActivity() {
+    var resumeTrigger by mutableStateOf(0)
+        private set
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -81,18 +84,24 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        setContent { MainContent(intent) }
+        setContent { MainContent(intent, resumeTrigger) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumeTrigger++
+        setContent { MainContent(intent, resumeTrigger) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        setContent { MainContent(intent) }
+        setContent { MainContent(intent, resumeTrigger) }
     }
 }
 
 @Composable
-fun MainContent(intent: Intent) {
+fun MainContent(intent: Intent, resumeTrigger: Int) {
     val ctx = LocalContext.current
     val activity = ctx as? ComponentActivity
     val window = activity?.window
@@ -344,6 +353,9 @@ fun MainContent(intent: Intent) {
                     }
                 }
 
+                val flyDownAnim = remember { Animatable(0f) }
+                val flyDownProgress = flyDownAnim.value
+
                 PredictiveBackHandler(enabled = activeOverlay != null) { progressFlow ->
                     val target = activeOverlay ?: return@PredictiveBackHandler
                     predictiveBackTarget = target
@@ -353,7 +365,11 @@ fun MainContent(intent: Intent) {
                         progressFlow.collect { backEvent ->
                             predictiveBackAnim.snapTo(backEvent.progress)
                         }
-                        predictiveBackAnim.animateTo(1f, animationSpec = tween(150, easing = LinearOutSlowInEasing))
+                        if (target == "settings" || target == "editing_event" || target == "editing_macro" || target == "recorded_macro" || target == "editing_glyph" || target == "event_priority" || target == "action_picker") {
+                            flyDownAnim.animateTo(1f, animationSpec = tween(220, easing = FastOutSlowInEasing))
+                        } else {
+                            predictiveBackAnim.animateTo(1f, animationSpec = tween(150, easing = LinearOutSlowInEasing))
+                        }
                         when (target) {
                             "editing_event" -> editingEvent = null
                             "editing_macro" -> editingMacro = null
@@ -372,9 +388,22 @@ fun MainContent(intent: Intent) {
                         lastPredictiveBackTarget = null
                     } finally {
                         predictiveBackAnim.snapTo(0f)
+                        flyDownAnim.snapTo(0f)
                         predictiveBackTarget = null
                         isPredictiveBackGesture = false
                     }
+                }
+
+                val canHandleHotbarBack = activeOverlay == null &&
+                        radialMenuState == null &&
+                        !isSelectionActive &&
+                        !isMoreSubScreenActive &&
+                        !isNotesEditorOpen &&
+                        !isEditingHotbar &&
+                        openedGroupId == null
+
+                BackHandler(enabled = canHandleHotbarBack) {
+                    handleHotbarBack()
                 }
 
                 val rotation = ctx.display?.rotation ?: ViewSurface.ROTATION_0
@@ -408,7 +437,7 @@ fun MainContent(intent: Intent) {
                     // 1. Контент (HorizontalPager) - Самый нижний слой в Box
                     HorizontalPager(
                         state = pagerState,
-                        userScrollEnabled = loadingStage == LoadingStage.FULLY_LOADED && !isHotbarHidden && !isMoreSubScreenActive && !isEditingHotbar,
+                        userScrollEnabled = loadingStage == LoadingStage.FULLY_LOADED && !isHotbarHidden && !isMoreSubScreenActive && !isEditingHotbar && !isNotesSearchActive,
                         modifier = Modifier.fillMaxSize()
                             .graphicsLayer {
                                 val currentScale = dragDepth
@@ -425,6 +454,7 @@ fun MainContent(intent: Intent) {
                                         center = lastMenuCenter,
                                         maxDist = maxDist
                                     ).asComposeRenderEffect()
+
                                     alpha = lerp(1.0f, 0.6f, blurProgress)
                                 } else {
                                     renderEffect = null
@@ -462,8 +492,7 @@ fun MainContent(intent: Intent) {
                                     apps = apps, 
                                     onOpenSettings = { showSettings = true },
                                     onActionPickerStateChange = { isActionPickerOpen = it },
-                                    onOpenBlockDetail = { title, slots -> activeBlockDetail = Pair(title, slots) },
-                                    onBack = handleHotbarBack
+                                    onOpenBlockDetail = { title, slots -> activeBlockDetail = Pair(title, slots) }
                                 )
                                 NavScreen.EVENTS -> EventsScreen(
                                     keyMap = keyMap, 
@@ -488,8 +517,7 @@ fun MainContent(intent: Intent) {
                                     },
                                     onGroupDeleteActionChanged = { action ->
                                         landscapeGroupDeleteAction = action
-                                    },
-                                    onBack = handleHotbarBack
+                                    }
                                 )
                                 NavScreen.MACROS -> MacrosScreen(
                                     keyMap = keyMap, 
@@ -498,8 +526,7 @@ fun MainContent(intent: Intent) {
                                     onEditMacro = { editingMacro = it }, 
                                     onShowAccessibilityError = { showAccessibilityError = true },
                                     isSelectionMode = isMacrosSelectionMode,
-                                    onSelectionModeChange = { isMacrosSelectionMode = it },
-                                    onBack = handleHotbarBack
+                                    onSelectionModeChange = { isMacrosSelectionMode = it }
                                 )
                                 NavScreen.GLYPHS -> GlyphPatternsScreen(
                                     keyMap = keyMap,
@@ -508,15 +535,13 @@ fun MainContent(intent: Intent) {
                                     onEditPattern = { editingGlyphPattern = it },
                                     onShowAccessibilityError = { showAccessibilityError = true },
                                     isSelectionMode = isGlyphsSelectionMode,
-                                    onSelectionModeChange = { isGlyphsSelectionMode = it },
-                                    onBack = handleHotbarBack
+                                    onSelectionModeChange = { isGlyphsSelectionMode = it }
                                 )
                                 NavScreen.NOTES -> NotesScreen(
                                     keyMap = keyMap,
                                     apps = apps,
                                     onOpenSettings = { showSettings = true },
                                     onShowAccessibilityError = { showAccessibilityError = true },
-                                    onBack = handleHotbarBack,
                                     onEditorToggle = { isNotesEditorOpen = it },
                                     isSelectionMode = isNotesSelectionMode,
                                     onSelectionModeChange = { isNotesSelectionMode = it },
@@ -541,7 +566,9 @@ fun MainContent(intent: Intent) {
                                     onNotesSelectAllActionChanged = { landscapeSelectNotesAllAction = it },
                                     isNotesSearchActive = isNotesSearchActive,
                                     onNotesSearchActiveChange = { isNotesSearchActive = it },
+                                    isEditorVisible = anyEditorVisible,
                                     isEditingHotbar = isEditingHotbar,
+                                    selectedEditSlot = selectedEditSlot,
                                     onToggleEditHotbar = {
                                         if (isEditingHotbar) {
                                             scope.launch {
@@ -558,9 +585,18 @@ fun MainContent(intent: Intent) {
                                     onSwapScreen = { targetScreen ->
                                         val activeList = pendingMiddleScreens.value.toMutableList()
                                         val targetIndex = (selectedEditSlot - 1).coerceIn(0, 1)
-                                        if (targetIndex in activeList.indices) {
-                                            activeList[targetIndex] = targetScreen
-                                            pendingMiddleScreens.value = activeList
+                                        val otherIndex = 1 - targetIndex
+                                        if (activeList.size >= 2 && targetIndex in activeList.indices && otherIndex in activeList.indices) {
+                                            val existingIndex = activeList.indexOf(targetScreen)
+                                            if (existingIndex == otherIndex) {
+                                                val temp = activeList[targetIndex]
+                                                activeList[targetIndex] = targetScreen
+                                                activeList[otherIndex] = temp
+                                                pendingMiddleScreens.value = activeList
+                                            } else if (existingIndex == -1) {
+                                                activeList[targetIndex] = targetScreen
+                                                pendingMiddleScreens.value = activeList
+                                            }
                                         }
                                     },
                                     onEditEvent = { editingEvent = it },
@@ -569,8 +605,7 @@ fun MainContent(intent: Intent) {
                                     isEventsSelectionMode = isEventsSelectionMode,
                                     onEventsSelectionModeChange = { isEventsSelectionMode = it },
                                     isMacrosSelectionMode = isMacrosSelectionMode,
-                                    onMacrosSelectionModeChange = { isMacrosSelectionMode = it },
-                                    onBack = handleHotbarBack
+                                    onMacrosSelectionModeChange = { isMacrosSelectionMode = it }
                                 )
                             }
                         }
@@ -885,21 +920,20 @@ fun MainContent(intent: Intent) {
                     label = "settings_anim"
                 ) { visible ->
                     if (visible) {
-                        val progress = if (isPredictiveBackGesture && predictiveBackTarget == "settings") {
-                            predictiveBackProgress
-                        } else if (isSettingsPredictiveDismissed) {
-                            1f
-                        } else 0f
+                        val isPredictive = isPredictiveBackGesture && predictiveBackTarget == "settings"
+                        val dragProg = if (isPredictive) predictiveBackProgress else if (isSettingsPredictiveDismissed) 1f else 0f
+                        val flyProg = if (isPredictive) flyDownProgress else if (isSettingsPredictiveDismissed) 1f else 0f
                         Surface(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    translationY = progress * screenHeightPx
-                                    scaleX = 1f - progress * 0.08f
-                                    scaleY = 1f - progress * 0.08f
-                                    alpha = (1f - progress * 0.5f).coerceIn(0f, 1f)
-                                    clip = progress > 0.001f
-                                    shape = RoundedCornerShape(with(density) { (progress * 28f).dp.toPx() }.dp)
+                                    val scale = 1f - dragProg * 1.20f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationY = flyProg * screenHeightPx
+                                    alpha = 1f // Полностью непрозрачное окно настроек
+                                    clip = dragProg > 0.001f || flyProg > 0.001f
+                                    shape = RoundedCornerShape(28.dp) // Более сильное фиксированное скругление
                                 },
                             color = MaterialTheme.colorScheme.background
                         ) {
@@ -922,21 +956,20 @@ fun MainContent(intent: Intent) {
                     label = "event_priority_anim"
                 ) { visible ->
                     if (visible) {
-                        val progress = if (isPredictiveBackGesture && predictiveBackTarget == "event_priority") {
-                            predictiveBackProgress
-                        } else if (isEventPriorityPredictiveDismissed) {
-                            1f
-                        } else 0f
+                        val isPredictive = isPredictiveBackGesture && predictiveBackTarget == "event_priority"
+                        val dragProg = if (isPredictive) predictiveBackProgress else if (isEventPriorityPredictiveDismissed) 1f else 0f
+                        val flyProg = if (isPredictive) flyDownProgress else if (isEventPriorityPredictiveDismissed) 1f else 0f
                         Surface(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    translationY = progress * screenHeightPx
-                                    scaleX = 1f - progress * 0.08f
-                                    scaleY = 1f - progress * 0.08f
-                                    alpha = (1f - progress * 0.5f).coerceIn(0f, 1f)
-                                    clip = progress > 0.001f
-                                    shape = RoundedCornerShape(with(density) { (progress * 28f).dp.toPx() }.dp)
+                                    val scale = 1f - dragProg * 1.20f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationY = flyProg * screenHeightPx
+                                    alpha = 1f
+                                    clip = dragProg > 0.001f || flyProg > 0.001f
+                                    shape = RoundedCornerShape(28.dp)
                                 },
                             color = MaterialTheme.colorScheme.background
                         ) {
@@ -965,22 +998,22 @@ fun MainContent(intent: Intent) {
                     label = "recorded_macro_anim"
                 ) { actions ->
                     if (actions != null) {
-                        val progress = if (isPredictiveBackGesture && predictiveBackTarget == "recorded_macro") {
-                            predictiveBackProgress
-                        } else if (isRecordedMacroPredictiveDismissed) {
-                            1f
-                        } else 0f
-                        Box(
+                        val isPredictive = isPredictiveBackGesture && predictiveBackTarget == "recorded_macro"
+                        val dragProg = if (isPredictive) predictiveBackProgress else if (isRecordedMacroPredictiveDismissed) 1f else 0f
+                        val flyProg = if (isPredictive) flyDownProgress else if (isRecordedMacroPredictiveDismissed) 1f else 0f
+                        Surface(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    translationY = progress * screenHeightPx
-                                    scaleX = 1f - progress * 0.08f
-                                    scaleY = 1f - progress * 0.08f
-                                    alpha = (1f - progress * 0.5f).coerceIn(0f, 1f)
-                                    clip = progress > 0.001f
-                                    shape = RoundedCornerShape(with(density) { (progress * 28f).dp.toPx() }.dp)
-                                }
+                                    val scale = 1f - dragProg * 1.20f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationY = flyProg * screenHeightPx
+                                    alpha = 1f
+                                    clip = dragProg > 0.001f || flyProg > 0.001f
+                                    shape = RoundedCornerShape(28.dp)
+                                },
+                            color = MaterialTheme.colorScheme.background
                         ) {
                             MacroAddPanel(
                                 initialMacro = Macro(UUID.randomUUID().toString(), "🤖", "", actions = actions, isEnabled = true),
@@ -1009,22 +1042,22 @@ fun MainContent(intent: Intent) {
                     label = "editing_macro_anim"
                 ) { macro ->
                     if (macro != null) {
-                        val progress = if (isPredictiveBackGesture && predictiveBackTarget == "editing_macro") {
-                            predictiveBackProgress
-                        } else if (isEditingMacroPredictiveDismissed) {
-                            1f
-                        } else 0f
-                        Box(
+                        val isPredictive = isPredictiveBackGesture && predictiveBackTarget == "editing_macro"
+                        val dragProg = if (isPredictive) predictiveBackProgress else if (isEditingMacroPredictiveDismissed) 1f else 0f
+                        val flyProg = if (isPredictive) flyDownProgress else if (isEditingMacroPredictiveDismissed) 1f else 0f
+                        Surface(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    translationY = progress * screenHeightPx
-                                    scaleX = 1f - progress * 0.08f
-                                    scaleY = 1f - progress * 0.08f
-                                    alpha = (1f - progress * 0.5f).coerceIn(0f, 1f)
-                                    clip = progress > 0.001f
-                                    shape = RoundedCornerShape(with(density) { (progress * 28f).dp.toPx() }.dp)
-                                }
+                                    val scale = 1f - dragProg * 1.20f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationY = flyProg * screenHeightPx
+                                    alpha = 1f
+                                    clip = dragProg > 0.001f || flyProg > 0.001f
+                                    shape = RoundedCornerShape(28.dp)
+                                },
+                            color = MaterialTheme.colorScheme.background
                         ) {
                             MacroAddPanel(
                                 initialMacro = macro,
@@ -1053,22 +1086,22 @@ fun MainContent(intent: Intent) {
                     label = "editing_event_anim"
                 ) { rule ->
                     if (rule != null) {
-                        val progress = if (isPredictiveBackGesture && predictiveBackTarget == "editing_event") {
-                            predictiveBackProgress
-                        } else if (isEditingEventPredictiveDismissed) {
-                            1f
-                        } else 0f
-                        Box(
+                        val isPredictive = isPredictiveBackGesture && predictiveBackTarget == "editing_event"
+                        val dragProg = if (isPredictive) predictiveBackProgress else if (isEditingEventPredictiveDismissed) 1f else 0f
+                        val flyProg = if (isPredictive) flyDownProgress else if (isEditingEventPredictiveDismissed) 1f else 0f
+                        Surface(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    translationY = progress * screenHeightPx
-                                    scaleX = 1f - progress * 0.08f
-                                    scaleY = 1f - progress * 0.08f
-                                    alpha = (1f - progress * 0.5f).coerceIn(0f, 1f)
-                                    clip = progress > 0.001f
-                                    shape = RoundedCornerShape(with(density) { (progress * 28f).dp.toPx() }.dp)
-                                }
+                                    val scale = 1f - dragProg * 1.20f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationY = flyProg * screenHeightPx
+                                    alpha = 1f
+                                    clip = dragProg > 0.001f || flyProg > 0.001f
+                                    shape = RoundedCornerShape(28.dp)
+                                },
+                            color = MaterialTheme.colorScheme.background
                         ) {
                             EventAddPanel(
                                 initialRule = rule,
@@ -1099,22 +1132,22 @@ fun MainContent(intent: Intent) {
                     label = "editing_glyph_anim"
                 ) { pattern ->
                     if (pattern != null) {
-                        val progress = if (isPredictiveBackGesture && predictiveBackTarget == "editing_glyph") {
-                            predictiveBackProgress
-                        } else if (isEditingGlyphPredictiveDismissed) {
-                            1f
-                        } else 0f
-                        Box(
+                        val isPredictive = isPredictiveBackGesture && predictiveBackTarget == "editing_glyph"
+                        val dragProg = if (isPredictive) predictiveBackProgress else if (isEditingGlyphPredictiveDismissed) 1f else 0f
+                        val flyProg = if (isPredictive) flyDownProgress else if (isEditingGlyphPredictiveDismissed) 1f else 0f
+                        Surface(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    translationY = progress * screenHeightPx
-                                    scaleX = 1f - progress * 0.08f
-                                    scaleY = 1f - progress * 0.08f
-                                    alpha = (1f - progress * 0.5f).coerceIn(0f, 1f)
-                                    clip = progress > 0.001f
-                                    shape = RoundedCornerShape(with(density) { (progress * 28f).dp.toPx() }.dp)
-                                }
+                                    val scale = 1f - dragProg * 1.20f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationY = flyProg * screenHeightPx
+                                    alpha = 1f
+                                    clip = dragProg > 0.001f || flyProg > 0.001f
+                                    shape = RoundedCornerShape(28.dp)
+                                },
+                            color = MaterialTheme.colorScheme.background
                         ) {
                             GlyphAddPanel(
                                 initialPattern = pattern,
@@ -1192,21 +1225,34 @@ fun MainContent(intent: Intent) {
                 ) { detail ->
                     if (detail != null) {
                         val (title, slots) = detail
-                        val progress = if (isPredictiveBackGesture && predictiveBackTarget == "action_picker") {
-                            predictiveBackProgress
-                        } else if (isActionPickerPredictiveDismissed) {
-                            1f
-                        } else 0f
-                        ButtonActionsScreen(
-                            title = title,
-                            slots = slots,
-                            keyMap = keyMap,
-                            apps = apps,
-                            ctx = ctx,
-                            scope = scope,
-                            predictiveBackProgress = progress,
-                            onBack = { activeBlockDetail = null }
-                        )
+                        val isPredictive = isPredictiveBackGesture && predictiveBackTarget == "action_picker"
+                        val dragProg = if (isPredictive) predictiveBackProgress else if (isActionPickerPredictiveDismissed) 1f else 0f
+                        val flyProg = if (isPredictive) flyDownProgress else if (isActionPickerPredictiveDismissed) 1f else 0f
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val scale = 1f - dragProg * 1.20f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationY = flyProg * screenHeightPx
+                                    alpha = 1f
+                                    clip = dragProg > 0.001f || flyProg > 0.001f
+                                    shape = RoundedCornerShape(28.dp)
+                                },
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            ButtonActionsScreen(
+                                title = title,
+                                slots = slots,
+                                keyMap = keyMap,
+                                apps = apps,
+                                ctx = ctx,
+                                scope = scope,
+                                predictiveBackProgress = dragProg,
+                                onBack = { activeBlockDetail = null }
+                            )
+                        }
                     }
                 }
 

@@ -13,8 +13,8 @@ android {
         applicationId = "com.HojuNK.essent_all"
         minSdk = 33
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.6.3"
+        versionCode = 14
+        versionName = "0.7"
     }
 
     buildTypes {
@@ -67,11 +67,13 @@ dependencies {
     implementation(libs.mlkit.text.recognition.chinese)
     implementation(libs.mlkit.text.recognition.japanese)
     implementation(libs.mlkit.text.recognition.korean)
+    implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
     implementation(libs.mlkit.translate)
     implementation(libs.mlkit.language.id)
     implementation("com.github.adaptech-cz:tesseract4android:4.9.0") {
         exclude(group = "com.github.adaptech-cz.tesseract4android", module = "tesseract4android-openmp")
     }
     implementation(group = "", name = "glyph-matrix-sdk-2.0", ext = "aar")
+    testImplementation("junit:junit:4.13.2")
     debugImplementation(libs.androidx.ui.tooling)
 }

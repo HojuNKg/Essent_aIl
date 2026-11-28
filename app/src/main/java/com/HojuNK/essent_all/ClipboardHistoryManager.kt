@@ -4,9 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 
 data class ClipboardItem(
@@ -15,7 +18,8 @@ data class ClipboardItem(
     val content: String = "",
     val timestamp: Long = System.currentTimeMillis(),
     val isPinned: Boolean = false,
-    val isNote: Boolean = false
+    val isNote: Boolean = false,
+    val isFixed: Boolean = false
 )
 
 object ClipboardHistoryManager {
@@ -40,7 +44,8 @@ object ClipboardHistoryManager {
                         content = obj.optString("content", ""),
                         timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
                         isPinned = obj.optBoolean("isPinned", false),
-                        isNote = obj.optBoolean("isNote", false)
+                        isNote = obj.optBoolean("isNote", false),
+                        isFixed = obj.optBoolean("isFixed", false)
                     )
                 )
             }
@@ -61,6 +66,7 @@ object ClipboardHistoryManager {
                 put("timestamp", item.timestamp)
                 put("isPinned", item.isPinned)
                 put("isNote", item.isNote)
+                put("isFixed", item.isFixed)
             }
             arr.put(obj)
         }
@@ -68,21 +74,29 @@ object ClipboardHistoryManager {
         historyUpdatedFlow.tryEmit(Unit)
     }
 
-    fun addItemAndGetId(context: Context, content: String, type: String = "text", isNote: Boolean = false): String {
+    fun addItemAndGetId(
+        context: Context,
+        content: String,
+        type: String = "text",
+        isNote: Boolean = false,
+        timestamp: Long = System.currentTimeMillis()
+    ): String {
         if (content.isBlank()) return ""
+
+        val processedContent = processAndCopyImagesInternal(context, content)
         val current = getHistory(context).toMutableList()
         
         val resolvedType = when {
-            type == "image" || content.startsWith("content://") || content.startsWith("file://") -> "image"
-            content.startsWith("http://") || content.startsWith("https://") -> "link"
+            type == "image" || processedContent.startsWith("content://") || processedContent.startsWith("file://") -> "image"
+            processedContent.startsWith("http://") || processedContent.startsWith("https://") -> "link"
             else -> "text"
         }
 
-        // If item already exists, remove it and re-add at the top with fresh timestamp
-        val existing = current.find { it.content == content }
+        // If item already exists, remove it and re-add at the top
+        val existing = current.find { it.content == processedContent }
         if (existing != null) {
             current.remove(existing)
-            val newItem = existing.copy(timestamp = System.currentTimeMillis(), isNote = existing.isNote || isNote)
+            val newItem = existing.copy(timestamp = timestamp, isNote = existing.isNote || isNote)
             current.add(0, newItem)
             saveHistory(context, current)
             return newItem.id
@@ -90,13 +104,14 @@ object ClipboardHistoryManager {
 
         val newItem = ClipboardItem(
             type = resolvedType,
-            content = content,
+            content = processedContent,
+            timestamp = timestamp,
             isNote = isNote
         )
         current.add(0, newItem)
         if (current.size > MAX_ITEMS) {
-            val pinned = current.filter { it.isPinned }
-            val unpinned = current.filter { !it.isPinned }.take(MAX_ITEMS - pinned.size)
+            val pinned = current.filter { it.isPinned || it.isFixed }
+            val unpinned = current.filter { !it.isPinned && !it.isFixed }.take(MAX_ITEMS - pinned.size)
             saveHistory(context, pinned + unpinned)
         } else {
             saveHistory(context, current)
@@ -104,12 +119,13 @@ object ClipboardHistoryManager {
         return newItem.id
     }
 
-    fun addItem(context: Context, content: String, type: String = "text") {
-        addItemAndGetId(context, content, type)
+    fun addItem(context: Context, content: String, type: String = "text", timestamp: Long = System.currentTimeMillis()) {
+        addItemAndGetId(context, content, type = type, timestamp = timestamp)
     }
 
     fun syncSystemClipboard(context: Context): Boolean {
         try {
+            val keyMap = Config.readBlocking(context)
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip
             if (clip != null && clip.itemCount > 0) {
@@ -117,12 +133,14 @@ object ClipboardHistoryManager {
                 val text = item.text?.toString()
                 val uri = item.uri
                 if (!text.isNullOrBlank()) {
+                    if (!keyMap.autoAddCopiedText) return false
                     val history = getHistory(context)
                     if (history.none { it.content == text }) {
                         addItem(context, text, "text")
                         return true
                     }
                 } else if (uri != null) {
+                    if (!keyMap.autoAddCopiedImage) return false
                     val history = getHistory(context)
                     if (history.none { it.content == uri.toString() }) {
                         addItem(context, uri.toString(), "image")
@@ -138,19 +156,25 @@ object ClipboardHistoryManager {
 
     fun removeItem(context: Context, id: String) {
         val current = getHistory(context).toMutableList()
+        val removedItem = current.find { it.id == id }
         current.removeAll { it.id == id }
         saveHistory(context, current)
+
+        if (removedItem != null) {
+            cleanUnusedInternalImages(context, removedItem, current)
+        }
     }
 
     fun updateItem(context: Context, updatedItem: ClipboardItem) {
+        val processedContent = processAndCopyImagesInternal(context, updatedItem.content)
         val current = getHistory(context).toMutableList()
         val index = current.indexOfFirst { it.id == updatedItem.id }
         if (index != -1) {
             val originalTimestamp = current[index].timestamp
-            current[index] = updatedItem.copy(timestamp = originalTimestamp)
+            current[index] = updatedItem.copy(content = processedContent, timestamp = originalTimestamp)
             saveHistory(context, current)
         } else {
-            addItem(context, updatedItem.content, updatedItem.type)
+            addItem(context, processedContent, updatedItem.type, timestamp = updatedItem.timestamp)
         }
     }
 
@@ -161,8 +185,15 @@ object ClipboardHistoryManager {
         saveHistory(context, current)
     }
 
+    fun toggleFixed(context: Context, id: String) {
+        val current = getHistory(context).map { item ->
+            if (item.id == id) item.copy(isFixed = !item.isFixed) else item
+        }
+        saveHistory(context, current)
+    }
+
     fun clearHistory(context: Context) {
-        val current = getHistory(context).filter { it.isPinned }
+        val current = getHistory(context).filter { it.isPinned || it.isFixed }
         saveHistory(context, current)
     }
 
@@ -201,5 +232,165 @@ object ClipboardHistoryManager {
         } catch (e: Exception) {
             Log.e("ClipboardHistoryManager", "Copy to clipboard failed", e)
         }
+    }
+
+    fun processAndCopyImagesInternal(context: Context, content: String): String {
+        val trimmed = content.trim()
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+            try {
+                val rootObj = JSONObject(trimmed)
+                val blocksArr = rootObj.optJSONArray("blocks")
+                if (blocksArr != null) {
+                    var modified = false
+                    for (i in 0 until blocksArr.length()) {
+                        val blockObj = blocksArr.getJSONObject(i)
+                        if (blockObj.optString("type") == "image") {
+                            val path = blockObj.optString("path", "")
+                            if (path.isNotEmpty()) {
+                                val newPath = copyImageToInternalStorage(context, path)
+                                if (newPath != path) {
+                                    blockObj.put("path", newPath)
+                                    modified = true
+                                }
+                            }
+                        }
+                    }
+                    if (modified) {
+                        return rootObj.toString()
+                    }
+                }
+            } catch (e: Exception) {}
+        } else if (trimmed.startsWith("content://") || trimmed.startsWith("file://") || (trimmed.startsWith("/") && (trimmed.endsWith(".png", ignoreCase = true) || trimmed.endsWith(".jpg", ignoreCase = true) || trimmed.endsWith(".jpeg", ignoreCase = true) || trimmed.endsWith(".webp", ignoreCase = true)))) {
+            return copyImageToInternalStorage(context, trimmed)
+        }
+        return content
+    }
+
+    fun copyImageToInternalStorage(context: Context, sourcePathOrUri: String): String {
+        if (sourcePathOrUri.isBlank()) return sourcePathOrUri
+        val cleanPath = sourcePathOrUri.removePrefix("file://")
+        
+        val imagesDir = File(context.filesDir, "note_images")
+        if (!imagesDir.exists()) {
+            imagesDir.mkdirs()
+        }
+
+        if (cleanPath.startsWith(imagesDir.absolutePath)) {
+            return cleanPath
+        }
+
+        val originalName = try {
+            if (cleanPath.startsWith("content://")) {
+                val uri = Uri.parse(cleanPath)
+                var name: String? = null
+                context.contentResolver.query(uri, arrayOf(MediaStore.Images.Media.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+                        if (idx != -1) name = cursor.getString(idx)
+                    }
+                }
+                name ?: "img_${System.currentTimeMillis()}.png"
+            } else {
+                File(cleanPath).name.takeIf { !it.isNullOrBlank() } ?: "img_${System.currentTimeMillis()}.png"
+            }
+        } catch (e: Exception) {
+            "img_${System.currentTimeMillis()}.png"
+        }
+
+        val destFile = File(imagesDir, originalName)
+
+        return try {
+            if (cleanPath.startsWith("content://")) {
+                val uri = Uri.parse(cleanPath)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            } else {
+                val srcFile = File(cleanPath)
+                if (srcFile.exists()) {
+                    srcFile.copyTo(destFile, overwrite = true)
+                } else {
+                    return cleanPath
+                }
+            }
+            destFile.absolutePath
+        } catch (e: Exception) {
+            Log.e("ClipboardHistoryManager", "Error copying image to internal storage: ${e.message}")
+            cleanPath
+        }
+    }
+
+    private fun cleanUnusedInternalImages(context: Context, removedItem: ClipboardItem, remainingHistory: List<ClipboardItem>) {
+        try {
+            val imagesDir = File(context.filesDir, "note_images")
+            if (!imagesDir.exists()) return
+
+            val removedPaths = extractAllImagePaths(removedItem)
+            val remainingPaths = remainingHistory.flatMap { extractAllImagePaths(it) }.toSet()
+
+            for (path in removedPaths) {
+                if (path.startsWith(imagesDir.absolutePath)) {
+                    if (path !in remainingPaths) {
+                        val f = File(path)
+                        if (f.exists()) {
+                            f.delete()
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("ClipboardHistoryManager", "Error cleaning unused images: ${e.message}")
+        }
+    }
+
+    fun extractAllImagePaths(item: ClipboardItem): List<String> {
+        val paths = mutableListOf<String>()
+        val content = item.content.trim()
+        if (content.startsWith("{") && content.endsWith("}")) {
+            try {
+                val obj = JSONObject(content)
+                val arr = obj.optJSONArray("blocks")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val block = arr.getJSONObject(i)
+                        if (block.optString("type") == "image") {
+                            val p = block.optString("path", "")
+                            if (p.isNotBlank()) paths.add(p)
+                        }
+                    }
+                }
+            } catch (e: Exception) {}
+        } else if (item.type == "image" || content.startsWith("content://") || content.startsWith("file://") || (content.startsWith("/") && (content.endsWith(".png", ignoreCase = true) || content.endsWith(".jpg", ignoreCase = true) || content.endsWith(".jpeg", ignoreCase = true) || content.endsWith(".webp", ignoreCase = true)))) {
+            if (!content.startsWith("{")) {
+                paths.add(content.removePrefix("file://"))
+            }
+        }
+        return paths
+    }
+}
+
+object ClipboardConvertPreferences {
+    private const val PREF_NAME = "clipboard_convert_prefs"
+    private const val KEY_DONT_ASK = "dont_ask_convert"
+    private const val KEY_ALWAYS_CONVERT = "always_convert"
+
+    fun getDontAsk(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_DONT_ASK, false)
+    }
+
+    fun getAlwaysConvert(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_ALWAYS_CONVERT, true)
+    }
+
+    fun setPreference(context: Context, dontAsk: Boolean, convert: Boolean) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean(KEY_DONT_ASK, dontAsk)
+            .putBoolean(KEY_ALWAYS_CONVERT, convert)
+            .apply()
     }
 }

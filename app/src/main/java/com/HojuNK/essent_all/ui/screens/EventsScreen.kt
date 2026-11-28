@@ -15,9 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +36,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import com.HojuNK.essent_all.util.*
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
@@ -58,6 +57,7 @@ import androidx.compose.ui.window.DialogProperties
 import android.view.Surface as ViewSurface
 import androidx.compose.ui.zIndex
 import com.HojuNK.essent_all.R
+import com.HojuNK.essent_all.util.getScreenBottomPadding
 import com.HojuNK.essent_all.*
 import com.HojuNK.essent_all.model.*
 import com.HojuNK.essent_all.util.*
@@ -78,7 +78,9 @@ enum class EventFilter(val labelRes: Int) {
     
     // Key tags
     KEY_ESSENTIAL(R.string.section_essential_key),
-    KEY_POWER(R.string.section_power_button),
+    KEY_POWER(R.string.section_power_btn),
+    KEY_CORNER(R.string.section_corner_gesture),
+    KEY_HEADSET(R.string.section_headset_assist),
     KEY_VOL_UP(R.string.section_volume_up),
     KEY_VOL_DOWN(R.string.section_volume_down),
     
@@ -91,12 +93,20 @@ enum class EventFilter(val labelRes: Int) {
     // Group and badge tags
     IN_GROUP(R.string.filter_in_group),
     OUT_GROUP(R.string.filter_out_group),
-    WITH_BADGE(R.string.filter_with_badge)
+    WITH_BADGE(R.string.filter_with_badge),
+    WITHOUT_BADGE(R.string.filter_without_badge)
 }
+
+val eventOppositePairs = listOf(
+    Pair(EventFilter.IN_GROUP, EventFilter.OUT_GROUP),
+    Pair(EventFilter.WITH_BADGE, EventFilter.WITHOUT_BADGE)
+)
 
 fun TapSlot.getButtonFilter(): EventFilter = when (this) {
     TapSlot.SINGLE, TapSlot.LONG, TapSlot.DOUBLE, TapSlot.TRIPLE -> EventFilter.KEY_ESSENTIAL
     TapSlot.POWER_LONG -> EventFilter.KEY_POWER
+    TapSlot.CORNER_GESTURE -> EventFilter.KEY_CORNER
+    TapSlot.HEADSET_ASSIST -> EventFilter.KEY_HEADSET
     TapSlot.VOL_UP_SINGLE, TapSlot.VOL_UP_LONG, TapSlot.VOL_UP_DOUBLE, TapSlot.VOL_UP_TRIPLE -> EventFilter.KEY_VOL_UP
     TapSlot.VOL_DOWN_SINGLE, TapSlot.VOL_DOWN_LONG, TapSlot.VOL_DOWN_DOUBLE, TapSlot.VOL_DOWN_TRIPLE -> EventFilter.KEY_VOL_DOWN
     TapSlot.SHORTCUT -> EventFilter.KEY_ESSENTIAL
@@ -104,7 +114,7 @@ fun TapSlot.getButtonFilter(): EventFilter = when (this) {
 
 fun TapSlot.getPressTypeFilter(): EventFilter = when (this) {
     TapSlot.SINGLE, TapSlot.VOL_UP_SINGLE, TapSlot.VOL_DOWN_SINGLE -> EventFilter.PRESS_SINGLE
-    TapSlot.LONG, TapSlot.VOL_UP_LONG, TapSlot.VOL_DOWN_LONG, TapSlot.POWER_LONG -> EventFilter.PRESS_HOLD
+    TapSlot.LONG, TapSlot.VOL_UP_LONG, TapSlot.VOL_DOWN_LONG, TapSlot.POWER_LONG, TapSlot.CORNER_GESTURE, TapSlot.HEADSET_ASSIST -> EventFilter.PRESS_HOLD
     TapSlot.DOUBLE, TapSlot.VOL_UP_DOUBLE, TapSlot.VOL_DOWN_DOUBLE -> EventFilter.PRESS_DOUBLE
     TapSlot.TRIPLE, TapSlot.VOL_UP_TRIPLE, TapSlot.VOL_DOWN_TRIPLE -> EventFilter.PRESS_TRIPLE
     TapSlot.SHORTCUT -> EventFilter.PRESS_SINGLE
@@ -116,6 +126,8 @@ fun ruleMatchesFilters(rule: EventRule, selectedFilters: Set<EventFilter>): Bool
     val buttonFilters = selectedFilters.filter { it in listOf(
         EventFilter.KEY_ESSENTIAL,
         EventFilter.KEY_POWER,
+        EventFilter.KEY_CORNER,
+        EventFilter.KEY_HEADSET,
         EventFilter.KEY_VOL_UP,
         EventFilter.KEY_VOL_DOWN
     ) }
@@ -127,8 +139,9 @@ fun ruleMatchesFilters(rule: EventRule, selectedFilters: Set<EventFilter>): Bool
         EventFilter.PRESS_TRIPLE
     ) }
 
-    val groupFilters = selectedFilters.filter { it in listOf(EventFilter.IN_GROUP, EventFilter.OUT_GROUP) }
-    val badgeFilters = selectedFilters.filter { it == EventFilter.WITH_BADGE }
+    val activeOppositePairs = eventOppositePairs.filter { pair ->
+        selectedFilters.contains(pair.first) || selectedFilters.contains(pair.second)
+    }
 
     val ruleButton = rule.triggerGesture.getButtonFilter()
     val rulePressType = rule.triggerGesture.getPressTypeFilter()
@@ -136,17 +149,26 @@ fun ruleMatchesFilters(rule: EventRule, selectedFilters: Set<EventFilter>): Bool
     val buttonMatch = buttonFilters.isEmpty() || buttonFilters.contains(ruleButton)
     val pressTypeMatch = pressTypeFilters.isEmpty() || pressTypeFilters.contains(rulePressType)
 
-    val groupMatch = groupFilters.isEmpty() || groupFilters.any { filter ->
-        when (filter) {
-            EventFilter.IN_GROUP -> rule.groupId != null
-            EventFilter.OUT_GROUP -> rule.groupId == null
-            else -> true
+    val oppositeMatch = activeOppositePairs.all { pair ->
+        val (a, b) = pair
+        if (selectedFilters.contains(a)) {
+            when (a) {
+                EventFilter.IN_GROUP -> rule.groupId != null
+                EventFilter.WITH_BADGE -> rule.actions.any { it.startsWith(Config.ACTION_WAIT_CONFIRMATION_PREFIX) }
+                else -> true
+            }
+        } else if (selectedFilters.contains(b)) {
+            when (b) {
+                EventFilter.OUT_GROUP -> rule.groupId == null
+                EventFilter.WITHOUT_BADGE -> !rule.actions.any { it.startsWith(Config.ACTION_WAIT_CONFIRMATION_PREFIX) }
+                else -> true
+            }
+        } else {
+            true
         }
     }
 
-    val badgeMatch = badgeFilters.isEmpty() || rule.actions.any { it.startsWith(Config.ACTION_WAIT_CONFIRMATION_PREFIX) }
-
-    return buttonMatch && pressTypeMatch && groupMatch && badgeMatch
+    return buttonMatch && pressTypeMatch && oppositeMatch
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -177,8 +199,8 @@ fun EventsScreen(
     val topBarBg = if (useDark) Color.Black else Color.White
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+    val cardBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF2F2F2)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
 
     var openedGroup by remember { mutableStateOf<EventGroup?>(null) }
@@ -290,11 +312,7 @@ fun EventsScreen(
     var isBatchGroupAssign by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
-    // Drag-to-select range state
-    val itemPositions = remember { mutableStateMapOf<Int, androidx.compose.ui.geometry.Rect>() }
-    var dragStartIndex by remember { mutableStateOf<Int?>(null) }
-    var initialSelectionBeforeDrag by remember { mutableStateOf(setOf<String>()) }
-    var dragTargetState by remember { mutableStateOf<Boolean?>(null) }
+    val staggeredGridState = rememberLazyStaggeredGridState()
 
     BackHandler(enabled = localSelectionMode) {
         updateSelectionMode(false)
@@ -305,15 +323,21 @@ fun EventsScreen(
         openedGroup = null
     }
 
-    BackHandler(enabled = !localSelectionMode && openedGroup == null && onBack != null) {
-        onBack?.invoke()
-    }
-
     val handleFilterToggle: (EventFilter) -> Unit = { filter ->
-        selectedFilters = if (selectedFilters.contains(filter)) {
-            selectedFilters - filter
+        val oppositePair = eventOppositePairs.find { it.first == filter || it.second == filter }
+        if (oppositePair != null) {
+            val (a, b) = oppositePair
+            selectedFilters = if (selectedFilters.contains(filter)) {
+                selectedFilters - filter
+            } else {
+                selectedFilters - a - b + filter
+            }
         } else {
-            selectedFilters + filter
+            selectedFilters = if (selectedFilters.contains(filter)) {
+                selectedFilters - filter
+            } else {
+                selectedFilters + filter
+            }
         }
     }
 
@@ -322,54 +346,7 @@ fun EventsScreen(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(localSelectionMode, activeEvents) {
-                if (localSelectionMode) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val startPos = down.position
-                        val startIndex = activeEvents.indices.find { i ->
-                            itemPositions[i]?.contains(startPos) == true
-                        }
-                        if (startIndex != null) {
-                            dragStartIndex = startIndex
-                            initialSelectionBeforeDrag = selectedEventIds
-                            dragTargetState = !selectedEventIds.contains(activeEvents[startIndex].id)
-                            selectedEventIds = if (dragTargetState == true) selectedEventIds + activeEvents[startIndex].id else selectedEventIds - activeEvents[startIndex].id
-
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull()
-                                    if (change != null) {
-                                        val currPos = change.position
-                                        val currentIndex = activeEvents.indices.find { i ->
-                                            itemPositions[i]?.contains(currPos) == true
-                                        }
-                                        if (currentIndex != null && dragStartIndex != null && dragTargetState != null) {
-                                            val range = minOf(dragStartIndex!!, currentIndex)..maxOf(dragStartIndex!!, currentIndex)
-                                            val newSel = mutableSetOf<String>().apply { addAll(initialSelectionBeforeDrag) }
-                                            activeEvents.forEachIndexed { i, r ->
-                                                if (i in range) {
-                                                    if (dragTargetState == true) newSel.add(r.id) else newSel.remove(r.id)
-                                                } else {
-                                                    if (initialSelectionBeforeDrag.contains(r.id)) newSel.add(r.id) else newSel.remove(r.id)
-                                                }
-                                            }
-                                            selectedEventIds = newSel
-                                        }
-                                    }
-                                    if (event.changes.all { !it.pressed }) break
-                                }
-                            } finally {
-                                dragStartIndex = null
-                                dragTargetState = null
-                            }
-                        }
-                    }
-                }
-            }
+        modifier = Modifier.fillMaxSize()
     ) {
         Scaffold(
             topBar = {
@@ -485,11 +462,11 @@ fun EventsScreen(
                             val activeGroupId = currentOpenedGroup?.id
                             onEditEvent(EventRule(UUID.randomUUID().toString(), "⚡", "", groupId = activeGroupId))
                         },
-                        containerColor = Color.Gray,
+                        containerColor = if (useDark) Color.Gray else Color.DarkGray,
                         contentColor = Color.White,
                         modifier = Modifier
                             .padding(
-                                bottom = if (isLandscape) 24.dp else (if (onBack != null) 24.dp else 120.dp),
+                                bottom = getScreenBottomPadding(onBack),
                                 start = if (isLandscape && rotation == ViewSurface.ROTATION_270) 135.dp else 0.dp,
                                 end = if (isLandscape && rotation == ViewSurface.ROTATION_90) 135.dp else 0.dp
                             )
@@ -528,16 +505,28 @@ fun EventsScreen(
                         Text(stringResource(R.string.group_empty_msg), color = Color.Gray, textAlign = TextAlign.Center)
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                    LazyVerticalStaggeredGrid(
+                        state = staggeredGridState,
+                        columns = StaggeredGridCells.Fixed(numColumns),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .dragSelect(
+                                enabled = localSelectionMode,
+                                staggeredGridState = staggeredGridState,
+                                ids = groupEvents.map { it.id },
+                                selected = selectedEventIds,
+                                onSelectionChange = { selectedEventIds = it }
+                            ),
                         contentPadding = PaddingValues(
                             start = 16.dp + startPadding, 
                             end = 16.dp + endPadding, 
                             top = topPadding + 16.dp, 
-                            bottom = inner.calculateBottomPadding() + 16.dp + (if (isLandscape) 0.dp else (if (onBack != null) 24.dp else 120.dp))
-                        )
+                            bottom = inner.calculateBottomPadding() + 16.dp + (if (isLandscape) 0.dp else getScreenBottomPadding(onBack))
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalItemSpacing = 12.dp
                     ) {
-                        item {
+                        item(span = StaggeredGridItemSpan.FullLine) {
                             EventFilterBar(
                                 currentOpenedGroup = currentOpenedGroup,
                                 selectedFilters = selectedFilters,
@@ -545,85 +534,67 @@ fun EventsScreen(
                                 onResetToAll = handleResetToAll
                             )
                         }
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                for (colIndex in 0 until numColumns) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        groupEvents.forEachIndexed { index, rule ->
-                                            if (index % numColumns == colIndex) {
-                                                key(rule.id) {
-                                                    val isSelected = selectedEventIds.contains(rule.id)
-                                                    val onSelectToggle = {
-                                                        selectedEventIds = if (isSelected) selectedEventIds - rule.id else selectedEventIds + rule.id
-                                                    }
-                                                    Box(
-                                                        modifier = Modifier.onGloballyPositioned { coords ->
-                                                            itemPositions[index] = androidx.compose.ui.geometry.Rect(coords.positionInRoot(), coords.size.toSize())
-                                                        }
-                                                    ) {
-                                                        if (isStripeMode) {
-                                                            StripeEventItem(
-                                                                keyMap = keyMap,
-                                                                rule = rule,
-                                                                isSelectionMode = localSelectionMode,
-                                                                isSelected = isSelected,
-                                                                onSelectToggle = onSelectToggle,
-                                                                onToggle = { enabled ->
-                                                                    scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(isEnabled = enabled) } }
-                                                                },
-                                                                onEdit = { onEditEvent(rule) },
-                                                                onAddToGroup = {
-                                                                    targetRuleForGroup = rule
-                                                                    if (keyMap.eventGroups.isEmpty()) showCreateGroupDialog = true else showSelectGroupDialog = true
-                                                                },
-                                                                onRemoveFromGroup = {
-                                                                    scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(groupId = null) } }
-                                                                },
-                                                                onDuplicate = {
-                                                                    scope.launch { 
-                                                                        val newRule = rule.copy(id = UUID.randomUUID().toString(), title = "${rule.title}${ctx.getString(R.string.copy_suffix)}")
-                                                                        Config.updateEvent(ctx, newRule)
-                                                                    }
-                                                                },
-                                                                onDelete = {
-                                                                    scope.launch { Config.deleteEvent(ctx, rule.id) }
-                                                                }
-                                                            )
-                                                        } else {
-                                                            RectangleEventItem(
-                                                                keyMap = keyMap,
-                                                                rule = rule,
-                                                                isSelectionMode = localSelectionMode,
-                                                                isSelected = isSelected,
-                                                                onSelectToggle = onSelectToggle,
-                                                                onToggle = { enabled ->
-                                                                    scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(isEnabled = enabled) } }
-                                                                },
-                                                                onEdit = { onEditEvent(rule) },
-                                                                onAddToGroup = {
-                                                                    targetRuleForGroup = rule
-                                                                    if (keyMap.eventGroups.isEmpty()) showCreateGroupDialog = true else showSelectGroupDialog = true
-                                                                },
-                                                                onRemoveFromGroup = {
-                                                                    scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(groupId = null) } }
-                                                                },
-                                                                onDuplicate = {
-                                                                    scope.launch { 
-                                                                        val newRule = rule.copy(id = UUID.randomUUID().toString(), title = "${rule.title}${ctx.getString(R.string.copy_suffix)}")
-                                                                        Config.updateEvent(ctx, newRule)
-                                                                    }
-                                                                },
-                                                                onDelete = {
-                                                                    scope.launch { Config.deleteEvent(ctx, rule.id) }
-                                                                }
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
+                        itemsIndexed(groupEvents, key = { _, rule -> rule.id }) { index, rule ->
+                            val isSelected = selectedEventIds.contains(rule.id)
+                            val onSelectToggle = {
+                                selectedEventIds = if (isSelected) selectedEventIds - rule.id else selectedEventIds + rule.id
+                            }
+                            if (isStripeMode) {
+                                StripeEventItem(
+                                    keyMap = keyMap,
+                                    rule = rule,
+                                    isSelectionMode = localSelectionMode,
+                                    isSelected = isSelected,
+                                    onSelectToggle = onSelectToggle,
+                                    onToggle = { enabled ->
+                                        scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(isEnabled = enabled) } }
+                                    },
+                                    onEdit = { onEditEvent(rule) },
+                                    onAddToGroup = {
+                                        targetRuleForGroup = rule
+                                        if (keyMap.eventGroups.isEmpty()) showCreateGroupDialog = true else showSelectGroupDialog = true
+                                    },
+                                    onRemoveFromGroup = {
+                                        scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(groupId = null) } }
+                                    },
+                                    onDuplicate = {
+                                        scope.launch { 
+                                            val newRule = rule.copy(id = UUID.randomUUID().toString(), title = "${rule.title}${ctx.getString(R.string.copy_suffix)}")
+                                            Config.updateEvent(ctx, newRule)
                                         }
+                                    },
+                                    onDelete = {
+                                        scope.launch { Config.deleteEvent(ctx, rule.id) }
                                     }
-                                }
+                                )
+                            } else {
+                                RectangleEventItem(
+                                    keyMap = keyMap,
+                                    rule = rule,
+                                    isSelectionMode = localSelectionMode,
+                                    isSelected = isSelected,
+                                    onSelectToggle = onSelectToggle,
+                                    onToggle = { enabled ->
+                                        scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(isEnabled = enabled) } }
+                                    },
+                                    onEdit = { onEditEvent(rule) },
+                                    onAddToGroup = {
+                                        targetRuleForGroup = rule
+                                        if (keyMap.eventGroups.isEmpty()) showCreateGroupDialog = true else showSelectGroupDialog = true
+                                    },
+                                    onRemoveFromGroup = {
+                                        scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(groupId = null) } }
+                                    },
+                                    onDuplicate = {
+                                        scope.launch { 
+                                            val newRule = rule.copy(id = UUID.randomUUID().toString(), title = "${rule.title}${ctx.getString(R.string.copy_suffix)}")
+                                            Config.updateEvent(ctx, newRule)
+                                        }
+                                    },
+                                    onDelete = {
+                                        scope.launch { Config.deleteEvent(ctx, rule.id) }
+                                    }
+                                )
                             }
                         }
                     }
@@ -637,16 +608,35 @@ fun EventsScreen(
                         Text(stringResource(R.string.events_empty_msg), color = Color.Gray, textAlign = TextAlign.Center)
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                    LazyVerticalStaggeredGrid(
+                        state = staggeredGridState,
+                        columns = StaggeredGridCells.Fixed(numColumns),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .dragSelect(
+                                enabled = localSelectionMode,
+                                staggeredGridState = staggeredGridState,
+                                ids = displayItems.map { item ->
+                                    when (item) {
+                                        is EventDisplayItem.GroupItem -> "group_${item.group.id}"
+                                        is EventDisplayItem.RuleItem -> item.rule.id
+                                    }
+                                },
+                                selected = selectedEventIds,
+                                onSelectionChange = { newSel ->
+                                    selectedEventIds = newSel.filter { id -> keyMap.events.any { it.id == id } }.toSet()
+                                }
+                            ),
                         contentPadding = PaddingValues(
                             start = 16.dp + startPadding, 
                             end = 16.dp + endPadding, 
                             top = topPadding + 16.dp, 
-                            bottom = inner.calculateBottomPadding() + 16.dp + (if (isLandscape) 0.dp else (if (onBack != null) 24.dp else 120.dp))
-                        )
+                            bottom = inner.calculateBottomPadding() + 16.dp + (if (isLandscape) 0.dp else getScreenBottomPadding(onBack))
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalItemSpacing = 12.dp
                     ) {
-                        item {
+                        item(span = StaggeredGridItemSpan.FullLine) {
                             EventFilterBar(
                                 currentOpenedGroup = currentOpenedGroup,
                                 selectedFilters = selectedFilters,
@@ -654,111 +644,99 @@ fun EventsScreen(
                                 onResetToAll = handleResetToAll
                             )
                         }
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                for (colIndex in 0 until numColumns) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        displayItems.forEachIndexed { index, displayItem ->
-                                            if (index % numColumns == colIndex) {
-                                                when (displayItem) {
-                                                    is EventDisplayItem.GroupItem -> {
-                                                        val group = displayItem.group
-                                                        val eventsCount = keyMap.events.count { it.groupId == group.id }
-                                                        key("group_${group.id}") {
-                                                            if (isStripeMode) {
-                                                                StripeGroupItem(
-                                                                    group = group,
-                                                                    eventsCount = eventsCount,
-                                                                    onClick = { if (!localSelectionMode) openedGroup = group },
-                                                                    onEditGroup = { editingGroup = group },
-                                                                    onDeleteGroup = { groupToDelete = group }
-                                                                )
-                                                            } else {
-                                                                RectangleGroupItem(
-                                                                    group = group,
-                                                                    eventsCount = eventsCount,
-                                                                    onClick = { if (!localSelectionMode) openedGroup = group },
-                                                                    onEditGroup = { editingGroup = group },
-                                                                    onDeleteGroup = { groupToDelete = group }
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                    is EventDisplayItem.RuleItem -> {
-                                                        val rule = displayItem.rule
-                                                        val isSelected = selectedEventIds.contains(rule.id)
-                                                        val onSelectToggle = {
-                                                            selectedEventIds = if (isSelected) selectedEventIds - rule.id else selectedEventIds + rule.id
-                                                        }
-                                                        key("rule_${rule.id}") {
-                                                            Box(
-                                                                modifier = Modifier.onGloballyPositioned { coords ->
-                                                                    itemPositions[index] = androidx.compose.ui.geometry.Rect(coords.positionInRoot(), coords.size.toSize())
-                                                                }
-                                                            ) {
-                                                                if (isStripeMode) {
-                                                                    StripeEventItem(
-                                                                        keyMap = keyMap,
-                                                                        rule = rule,
-                                                                        isSelectionMode = localSelectionMode,
-                                                                        isSelected = isSelected,
-                                                                        onSelectToggle = onSelectToggle,
-                                                                        onToggle = { enabled ->
-                                                                            scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(isEnabled = enabled) } }
-                                                                        },
-                                                                        onEdit = { onEditEvent(rule) },
-                                                                        onAddToGroup = {
-                                                                            targetRuleForGroup = rule
-                                                                            if (keyMap.eventGroups.isEmpty()) showCreateGroupDialog = true else showSelectGroupDialog = true
-                                                                        },
-                                                                        onRemoveFromGroup = {
-                                                                            scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(groupId = null) } }
-                                                                        },
-                                                                        onDuplicate = {
-                                                                            scope.launch { 
-                                                                                val newRule = rule.copy(id = UUID.randomUUID().toString(), title = "${rule.title}${ctx.getString(R.string.copy_suffix)}")
-                                                                                Config.updateEvent(ctx, newRule)
-                                                                            }
-                                                                        },
-                                                                        onDelete = {
-                                                                            scope.launch { Config.deleteEvent(ctx, rule.id) }
-                                                                        }
-                                                                    )
-                                                                } else {
-                                                                    RectangleEventItem(
-                                                                        keyMap = keyMap,
-                                                                        rule = rule,
-                                                                        isSelectionMode = localSelectionMode,
-                                                                        isSelected = isSelected,
-                                                                        onSelectToggle = onSelectToggle,
-                                                                        onToggle = { enabled ->
-                                                                            scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(isEnabled = enabled) } }
-                                                                        },
-                                                                        onEdit = { onEditEvent(rule) },
-                                                                        onAddToGroup = {
-                                                                            targetRuleForGroup = rule
-                                                                            if (keyMap.eventGroups.isEmpty()) showCreateGroupDialog = true else showSelectGroupDialog = true
-                                                                        },
-                                                                        onRemoveFromGroup = {
-                                                                            scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(groupId = null) } }
-                                                                        },
-                                                                        onDuplicate = {
-                                                                            scope.launch { 
-                                                                                val newRule = rule.copy(id = UUID.randomUUID().toString(), title = "${rule.title}${ctx.getString(R.string.copy_suffix)}")
-                                                                                Config.updateEvent(ctx, newRule)
-                                                                            }
-                                                                        },
-                                                                        onDelete = {
-                                                                            scope.launch { Config.deleteEvent(ctx, rule.id) }
-                                                                        }
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                    }
+                        itemsIndexed(
+                            displayItems,
+                            key = { _, item ->
+                                when (item) {
+                                    is EventDisplayItem.GroupItem -> "group_${item.group.id}"
+                                    is EventDisplayItem.RuleItem -> "rule_${item.rule.id}"
+                                }
+                            }
+                        ) { index, displayItem ->
+                            when (displayItem) {
+                                is EventDisplayItem.GroupItem -> {
+                                    val group = displayItem.group
+                                    val eventsCount = keyMap.events.count { it.groupId == group.id }
+                                    if (isStripeMode) {
+                                        StripeGroupItem(
+                                            group = group,
+                                            eventsCount = eventsCount,
+                                            onClick = { if (!localSelectionMode) openedGroup = group },
+                                            onEditGroup = { editingGroup = group },
+                                            onDeleteGroup = { groupToDelete = group }
+                                        )
+                                    } else {
+                                        RectangleGroupItem(
+                                            group = group,
+                                            eventsCount = eventsCount,
+                                            onClick = { if (!localSelectionMode) openedGroup = group },
+                                            onEditGroup = { editingGroup = group },
+                                            onDeleteGroup = { groupToDelete = group }
+                                        )
+                                    }
+                                }
+                                is EventDisplayItem.RuleItem -> {
+                                    val rule = displayItem.rule
+                                    val isSelected = selectedEventIds.contains(rule.id)
+                                    val onSelectToggle = {
+                                        selectedEventIds = if (isSelected) selectedEventIds - rule.id else selectedEventIds + rule.id
+                                    }
+                                    if (isStripeMode) {
+                                        StripeEventItem(
+                                            keyMap = keyMap,
+                                            rule = rule,
+                                            isSelectionMode = localSelectionMode,
+                                            isSelected = isSelected,
+                                            onSelectToggle = onSelectToggle,
+                                            onToggle = { enabled ->
+                                                scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(isEnabled = enabled) } }
+                                            },
+                                            onEdit = { onEditEvent(rule) },
+                                            onAddToGroup = {
+                                                targetRuleForGroup = rule
+                                                if (keyMap.eventGroups.isEmpty()) showCreateGroupDialog = true else showSelectGroupDialog = true
+                                            },
+                                            onRemoveFromGroup = {
+                                                scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(groupId = null) } }
+                                            },
+                                            onDuplicate = {
+                                                scope.launch { 
+                                                    val newRule = rule.copy(id = UUID.randomUUID().toString(), title = "${rule.title}${ctx.getString(R.string.copy_suffix)}")
+                                                    Config.updateEvent(ctx, newRule)
                                                 }
+                                            },
+                                            onDelete = {
+                                                scope.launch { Config.deleteEvent(ctx, rule.id) }
                                             }
-                                        }
+                                        )
+                                    } else {
+                                        RectangleEventItem(
+                                            keyMap = keyMap,
+                                            rule = rule,
+                                            isSelectionMode = localSelectionMode,
+                                            isSelected = isSelected,
+                                            onSelectToggle = onSelectToggle,
+                                            onToggle = { enabled ->
+                                                scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(isEnabled = enabled) } }
+                                            },
+                                            onEdit = { onEditEvent(rule) },
+                                            onAddToGroup = {
+                                                targetRuleForGroup = rule
+                                                if (keyMap.eventGroups.isEmpty()) showCreateGroupDialog = true else showSelectGroupDialog = true
+                                            },
+                                            onRemoveFromGroup = {
+                                                scope.launch { Config.updateEventById(ctx, rule.id) { it.copy(groupId = null) } }
+                                            },
+                                            onDuplicate = {
+                                                scope.launch { 
+                                                    val newRule = rule.copy(id = UUID.randomUUID().toString(), title = "${rule.title}${ctx.getString(R.string.copy_suffix)}")
+                                                    Config.updateEvent(ctx, newRule)
+                                                }
+                                            },
+                                            onDelete = {
+                                                scope.launch { Config.deleteEvent(ctx, rule.id) }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -979,6 +957,11 @@ fun EventsScreen(
     }
 }
 
+sealed class EventFilterItem {
+    data class Single(val filter: EventFilter) : EventFilterItem()
+    data class PairItem(val first: EventFilter, val second: EventFilter) : EventFilterItem()
+}
+
 @Composable
 fun EventFilterBar(
     currentOpenedGroup: EventGroup?,
@@ -989,13 +972,16 @@ fun EventFilterBar(
     val useDark = com.HojuNK.essent_all.LocalUseDark.current
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+    val cardBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF2F2F2)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
+    val topBarBg = if (useDark) Color.Black else Color.White
 
     val buttonFilters = listOf(
         EventFilter.KEY_ESSENTIAL,
         EventFilter.KEY_POWER,
+        EventFilter.KEY_CORNER,
+        EventFilter.KEY_HEADSET,
         EventFilter.KEY_VOL_UP,
         EventFilter.KEY_VOL_DOWN
     )
@@ -1005,28 +991,137 @@ fun EventFilterBar(
         EventFilter.PRESS_DOUBLE,
         EventFilter.PRESS_TRIPLE
     )
-    val filters = if (currentOpenedGroup != null) {
-        listOf(EventFilter.ALL) + buttonFilters + pressTypeFilters + listOf(EventFilter.WITH_BADGE)
-    } else {
-        listOf(EventFilter.ALL) + buttonFilters + pressTypeFilters + listOf(EventFilter.IN_GROUP, EventFilter.OUT_GROUP, EventFilter.WITH_BADGE)
+    
+    val restItems = mutableListOf<EventFilterItem>().apply {
+        buttonFilters.forEach { add(EventFilterItem.Single(it)) }
+        pressTypeFilters.forEach { add(EventFilterItem.Single(it)) }
+        if (currentOpenedGroup == null) {
+            add(EventFilterItem.PairItem(EventFilter.IN_GROUP, EventFilter.OUT_GROUP))
+        }
+        add(EventFilterItem.PairItem(EventFilter.WITH_BADGE, EventFilter.WITHOUT_BADGE))
     }
-    LazyRow(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
-        items(filters, key = { it.name }) { filter ->
-            val isAll = filter == EventFilter.ALL
-            val isSelected = if (isAll) selectedFilters.isEmpty() else selectedFilters.contains(filter)
-            val showCross = isAll && selectedFilters.isNotEmpty()
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(start = 75.dp, end = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(restItems, key = { 
+                when(it) {
+                    is EventFilterItem.Single -> it.filter.name
+                    is EventFilterItem.PairItem -> "${it.first.name}_${it.second.name}"
+                }
+            }) { item ->
+                when (item) {
+                    is EventFilterItem.Single -> {
+                        val filter = item.filter
+                        val isSelected = selectedFilters.contains(filter)
+
+                        Surface(
+                            onClick = { onFilterToggle(filter) },
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (isSelected) textColor else innerCardBg,
+                            border = if (!isSelected) BorderStroke(1.dp, borderColor) else null,
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = stringResource(filter.labelRes),
+                                    color = if (isSelected) cardBg else textColor,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                    is EventFilterItem.PairItem -> {
+                        val (a, b) = item
+                        val isASelected = selectedFilters.contains(a)
+                        val isBSelected = selectedFilters.contains(b)
+
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = innerCardBg,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxHeight(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .clickable { onFilterToggle(a) }
+                                        .background(if (isASelected) textColor else Color.Transparent)
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = stringResource(a.labelRes),
+                                        color = if (isASelected) cardBg else textColor,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isASelected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .fillMaxHeight(0.6f)
+                                        .background(borderColor)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .clickable { onFilterToggle(b) }
+                                        .background(if (isBSelected) textColor else Color.Transparent)
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = stringResource(b.labelRes),
+                                        color = if (isBSelected) cardBg else textColor,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isBSelected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to topBarBg,
+                        0.7f to topBarBg,
+                        1.0f to topBarBg.copy(alpha = 0f)
+                    )
+                )
+                .padding(end = 12.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            val isSelected = selectedFilters.isEmpty()
+            val showCross = selectedFilters.isNotEmpty()
 
             Surface(
-                onClick = {
-                    if (isAll) {
-                        onResetToAll()
-                    } else {
-                        onFilterToggle(filter)
-                    }
-                },
+                onClick = onResetToAll,
                 shape = RoundedCornerShape(20.dp),
                 color = if (isSelected) textColor else innerCardBg,
                 border = if (!isSelected) BorderStroke(1.dp, borderColor) else null,
@@ -1041,7 +1136,7 @@ fun EventFilterBar(
                         Icon(Icons.Default.Close, contentDescription = null, tint = mutedColor, modifier = Modifier.size(16.dp))
                     } else {
                         Text(
-                            text = stringResource(filter.labelRes),
+                            text = stringResource(EventFilter.ALL.labelRes),
                             color = if (isSelected) cardBg else textColor,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
@@ -1193,8 +1288,8 @@ fun StripeEventItem(
     val topBarBg = if (useDark) Color.Black else Color.White
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+    val cardBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF2F2F2)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
 
     val currentRule by rememberUpdatedState(rule)
@@ -1248,7 +1343,7 @@ fun StripeEventItem(
     val itemContent = @Composable {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = if (currentRule.isEnabled) innerCardBg else (if (useDark) Color(0xFF101010) else Color(0xFFE4E4E4)),
+            color = if (currentRule.isEnabled) cardBg else (if (useDark) Color(0xFF1A1A1A) else Color(0xFFDCDCDC)),
             tonalElevation = if (currentRule.isEnabled) 2.dp else 0.dp,
             border = if (isSelected) BorderStroke(2.dp, textColor) else if (!currentRule.isEnabled) BorderStroke(1.dp, borderColor) else null,
             modifier = Modifier.fillMaxSize()
@@ -1296,105 +1391,104 @@ fun StripeEventItem(
             color = Color.Transparent,
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(rule.id, isSelectionMode) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = true)
-                        val menuCenter = down.position + itemOffsetInRoot
+                .then(
+                    if (isSelectionMode) {
+                        Modifier.clickable { onSelectToggle() }
+                    } else {
+                        Modifier.pointerInput(rule.id) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = true)
+                                val menuCenter = down.position + itemOffsetInRoot
 
-                        var menuTriggered = false
-                        var currentHoveredIndex = -1
-                        var dismissOnExit = true
-                        
-                        val itemRect = androidx.compose.ui.geometry.Rect(itemOffsetInRoot, itemSize.toSize())
+                                var menuTriggered = false
+                                var currentHoveredIndex = -1
+                                var dismissOnExit = true
+                                
+                                val itemRect = androidx.compose.ui.geometry.Rect(itemOffsetInRoot, itemSize.toSize())
 
-                        val lpJob = scope.launch {
-                            if (!isSelectionMode) {
-                                delay(viewConfig.longPressTimeoutMillis)
-                                menuTriggered = true
-                                showRadialMenu(RadialMenuState(
-                                    center = menuCenter, 
-                                    actions = buildActions(), 
-                                    sourceId = rule.id,
-                                    sourceBounds = itemRect,
-                                    sourceContent = itemContent
-                                ))
-                            }
-                        }
+                                val lpJob = scope.launch {
+                                    delay(viewConfig.longPressTimeoutMillis)
+                                    menuTriggered = true
+                                    showRadialMenu(RadialMenuState(
+                                        center = menuCenter, 
+                                        actions = buildActions(), 
+                                        sourceId = rule.id,
+                                        sourceBounds = itemRect,
+                                        sourceContent = itemContent
+                                    ))
+                                }
 
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val isReleased = event.type == PointerEventType.Release || event.changes.all { !it.pressed }
-                                val change = event.changes.find { it.id == down.id }
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val isReleased = event.type == PointerEventType.Release || event.changes.all { !it.pressed }
+                                        val change = event.changes.find { it.id == down.id }
 
-                                if (isSelectionMode) {
-                                    if (isReleased) {
-                                        onSelectToggle()
-                                        break
-                                    }
-                                } else if (menuTriggered) {
-                                    change?.consume()
-                                    if (change != null) {
-                                        val actions = buildActions()
-                                        val bestIndex = calculateRadialHover(
-                                            change.position + itemOffsetInRoot,
-                                            menuCenter,
-                                            actions,
-                                            density,
-                                            screenWidthPx,
-                                            screenHeightPx
-                                        )
-                                        if (bestIndex != currentHoveredIndex) {
-                                            currentHoveredIndex = bestIndex
-                                            showRadialMenu(RadialMenuState(
-                                                center = menuCenter, 
-                                                actions = actions, 
-                                                hoveredIndex = bestIndex, 
-                                                sourceId = rule.id,
-                                                sourceBounds = itemRect,
-                                                sourceContent = itemContent
-                                            ))
-                                        }
-                                    }
-                                    if (isReleased) {
-                                        if (currentHoveredIndex != -1) {
-                                            val finalActions = buildActions()
-                                            showRadialMenu(null)
-                                            dismissOnExit = false
-                                            finalActions[currentHoveredIndex].onClick()
-                                            break
-                                        }
+                                        if (menuTriggered) {
+                                            change?.consume()
+                                            if (change != null) {
+                                                val actions = buildActions()
+                                                val bestIndex = calculateRadialHover(
+                                                    change.position + itemOffsetInRoot,
+                                                    menuCenter,
+                                                    actions,
+                                                    density,
+                                                    screenWidthPx,
+                                                    screenHeightPx
+                                                )
+                                                if (bestIndex != currentHoveredIndex) {
+                                                    currentHoveredIndex = bestIndex
+                                                    showRadialMenu(RadialMenuState(
+                                                        center = menuCenter, 
+                                                        actions = actions, 
+                                                        hoveredIndex = bestIndex, 
+                                                        sourceId = rule.id,
+                                                        sourceBounds = itemRect,
+                                                        sourceContent = itemContent
+                                                    ))
+                                                }
+                                            }
+                                            if (isReleased) {
+                                                if (currentHoveredIndex != -1) {
+                                                    val finalActions = buildActions()
+                                                    showRadialMenu(null)
+                                                    dismissOnExit = false
+                                                    finalActions[currentHoveredIndex].onClick()
+                                                    break
+                                                }
 
-                                        val releasePos = change?.position
-                                        if (releasePos != null) {
-                                            val distance = (releasePos + itemOffsetInRoot - menuCenter).getDistance()
-                                            val centerThreshold = with(density) { 70.dp.toPx() }
-                                            if (distance < centerThreshold) {
-                                                dismissOnExit = false
+                                                val releasePos = change?.position
+                                                if (releasePos != null) {
+                                                    val distance = (releasePos + itemOffsetInRoot - menuCenter).getDistance()
+                                                    val centerThreshold = with(density) { 70.dp.toPx() }
+                                                    if (distance < centerThreshold) {
+                                                        dismissOnExit = false
+                                                        break
+                                                    }
+                                                }
+                                                break
+                                            }
+                                        } else {
+                                            if (change == null || (change.position - down.position).getDistance() > viewConfig.touchSlop) {
+                                                lpJob.cancel()
+                                                break
+                                            }
+                                            if (isReleased) {
+                                                lpJob.cancel()
+                                                currentOnToggle(!currentRule.isEnabled)
                                                 break
                                             }
                                         }
-                                        break
+                                        if (change == null && !isReleased) break
                                     }
-                                } else {
-                                    if (change == null || (change.position - down.position).getDistance() > viewConfig.touchSlop) {
-                                        lpJob.cancel()
-                                        break
-                                    }
-                                    if (isReleased) {
-                                        lpJob.cancel()
-                                        currentOnToggle(!currentRule.isEnabled)
-                                        break
-                                    }
+                                } finally {
+                                    lpJob.cancel()
+                                    if (dismissOnExit) showRadialMenu(null)
                                 }
-                                if (change == null && !isReleased) break
                             }
-                        } finally {
-                            lpJob.cancel()
-                            if (dismissOnExit) showRadialMenu(null)
                         }
                     }
-                }
+                )
         ) {
             itemContent()
         }
@@ -1448,8 +1542,8 @@ fun RectangleEventItem(
     val topBarBg = if (useDark) Color.Black else Color.White
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+    val cardBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF2F2F2)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
 
     val currentRule by rememberUpdatedState(rule)
@@ -1488,7 +1582,7 @@ fun RectangleEventItem(
     val itemContent = @Composable {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = if (currentRule.isEnabled) innerCardBg else (if (useDark) Color(0xFF101010) else Color(0xFFE4E4E4)),
+            color = if (currentRule.isEnabled) cardBg else (if (useDark) Color(0xFF1A1A1A) else Color(0xFFDCDCDC)),
             tonalElevation = if (currentRule.isEnabled) 2.dp else 0.dp,
             border = if (isSelected) BorderStroke(2.dp, textColor) else if (!currentRule.isEnabled) BorderStroke(1.dp, borderColor) else null,
             modifier = Modifier.fillMaxSize()
@@ -1548,105 +1642,106 @@ fun RectangleEventItem(
                     itemOffsetInRoot = it.positionInRoot() 
                     itemSize = it.size
                 }
-                .pointerInput(rule.id, isSelectionMode) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = true)
-                        val menuCenter = down.position + itemOffsetInRoot
+                .then(
+                    if (isSelectionMode) {
+                        Modifier.clickable { onSelectToggle() }
+                    } else {
+                        Modifier.pointerInput(rule.id) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = true)
+                                val menuCenter = down.position + itemOffsetInRoot
 
-                        var menuTriggered = false
-                        var currentHoveredIndex = -1
-                        var dismissOnExit = true
-                        
-                        val itemRect = androidx.compose.ui.geometry.Rect(itemOffsetInRoot, itemSize.toSize())
+                                var menuTriggered = false
+                                var currentHoveredIndex = -1
+                                var dismissOnExit = true
+                                
+                                val itemRect = androidx.compose.ui.geometry.Rect(itemOffsetInRoot, itemSize.toSize())
 
-                        val lpJob = scope.launch {
-                            if (!isSelectionMode) {
-                                delay(viewConfig.longPressTimeoutMillis)
-                                menuTriggered = true
-                                showRadialMenu(RadialMenuState(
-                                    center = menuCenter, 
-                                    actions = buildActions(), 
-                                    sourceId = rule.id,
-                                    sourceBounds = itemRect,
-                                    sourceContent = itemContent
-                                ))
-                            }
-                        }
-
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val isReleased = event.type == PointerEventType.Release || event.changes.all { !it.pressed }
-                                val change = event.changes.find { it.id == down.id }
-
-                                if (isSelectionMode) {
-                                    if (isReleased) {
-                                        onSelectToggle()
-                                        break
+                                val lpJob = scope.launch {
+                                    if (!isSelectionMode) {
+                                        delay(viewConfig.longPressTimeoutMillis)
+                                        menuTriggered = true
+                                        showRadialMenu(RadialMenuState(
+                                            center = menuCenter, 
+                                            actions = buildActions(), 
+                                            sourceId = rule.id,
+                                            sourceBounds = itemRect,
+                                            sourceContent = itemContent
+                                        ))
                                     }
-                                } else if (menuTriggered) {
-                                    change?.consume()
-                                    if (change != null) {
-                                        val currentActions = buildActions()
-                                        val bestIndex = calculateRadialHover(
-                                            change.position + itemOffsetInRoot,
-                                            menuCenter,
-                                            currentActions,
-                                            density,
-                                            screenWidthPx,
-                                            screenHeightPx
-                                        )
-                                        if (bestIndex != currentHoveredIndex) {
-                                            currentHoveredIndex = bestIndex
-                                            showRadialMenu(RadialMenuState(
-                                                center = menuCenter, 
-                                                actions = currentActions,
-                                                hoveredIndex = bestIndex, 
-                                                sourceId = rule.id,
-                                                sourceBounds = itemRect,
-                                                sourceContent = itemContent
-                                            ))
-                                        }
-                                    }
-                                    if (isReleased) {
-                                        if (currentHoveredIndex != -1) {
-                                            val finalActions = buildActions()
-                                            showRadialMenu(null)
-                                            dismissOnExit = false
-                                            finalActions[currentHoveredIndex].onClick()
-                                            break
-                                        }
+                                }
 
-                                        val releasePos = change?.position
-                                        if (releasePos != null) {
-                                            val distance = (releasePos + itemOffsetInRoot - menuCenter).getDistance()
-                                            val centerThreshold = with(density) { 70.dp.toPx() }
-                                            if (distance < centerThreshold) {
-                                                dismissOnExit = false
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val isReleased = event.type == PointerEventType.Release || event.changes.all { !it.pressed }
+                                        val change = event.changes.find { it.id == down.id }
+
+                                        if (menuTriggered) {
+                                            change?.consume()
+                                            if (change != null) {
+                                                val currentActions = buildActions()
+                                                val bestIndex = calculateRadialHover(
+                                                    change.position + itemOffsetInRoot,
+                                                    menuCenter,
+                                                    currentActions,
+                                                    density,
+                                                    screenWidthPx,
+                                                    screenHeightPx
+                                                )
+                                                if (bestIndex != currentHoveredIndex) {
+                                                    currentHoveredIndex = bestIndex
+                                                    showRadialMenu(RadialMenuState(
+                                                        center = menuCenter, 
+                                                        actions = currentActions,
+                                                        hoveredIndex = bestIndex, 
+                                                        sourceId = rule.id,
+                                                        sourceBounds = itemRect,
+                                                        sourceContent = itemContent
+                                                    ))
+                                                }
+                                            }
+                                            if (isReleased) {
+                                                if (currentHoveredIndex != -1) {
+                                                    val finalActions = buildActions()
+                                                    showRadialMenu(null)
+                                                    dismissOnExit = false
+                                                    finalActions[currentHoveredIndex].onClick()
+                                                    break
+                                                }
+
+                                                val releasePos = change?.position
+                                                if (releasePos != null) {
+                                                    val distance = (releasePos + itemOffsetInRoot - menuCenter).getDistance()
+                                                    val centerThreshold = with(density) { 70.dp.toPx() }
+                                                    if (distance < centerThreshold) {
+                                                        dismissOnExit = false
+                                                        break
+                                                    }
+                                                }
+                                                break
+                                            }
+                                        } else {
+                                            if (change == null || (change.position - down.position).getDistance() > viewConfig.touchSlop) {
+                                                lpJob.cancel()
+                                                break
+                                            }
+                                            if (isReleased) {
+                                                lpJob.cancel()
+                                                currentOnToggle(!currentRule.isEnabled)
                                                 break
                                             }
                                         }
-                                        break
+                                        if (change == null && !isReleased) break
                                     }
-                                } else {
-                                    if (change == null || (change.position - down.position).getDistance() > viewConfig.touchSlop) {
-                                        lpJob.cancel()
-                                        break
-                                    }
-                                    if (isReleased) {
-                                        lpJob.cancel()
-                                        currentOnToggle(!currentRule.isEnabled)
-                                        break
-                                    }
+                                } finally {
+                                    lpJob.cancel()
+                                    if (dismissOnExit) showRadialMenu(null)
                                 }
-                                if (change == null && !isReleased) break
                             }
-                        } finally {
-                            lpJob.cancel()
-                            if (dismissOnExit) showRadialMenu(null)
                         }
                     }
-                },
+                ),
             shape = RoundedCornerShape(24.dp),
             color = Color.Transparent
         ) {

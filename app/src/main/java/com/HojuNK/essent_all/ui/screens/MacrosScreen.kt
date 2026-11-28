@@ -1,6 +1,7 @@
 package com.HojuNK.essent_all.ui.screens
 
 import android.content.Intent
+import com.HojuNK.essent_all.util.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.animation.*
@@ -15,9 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,6 +42,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import com.HojuNK.essent_all.util.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -116,13 +116,11 @@ fun MacrosScreen(
     var selectedMacroIds by remember { mutableStateOf(setOf<String>()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
+    val staggeredGridState = rememberLazyStaggeredGridState()
+
     BackHandler(enabled = localSelectionMode) {
         updateSelectionMode(false)
         selectedMacroIds = emptySet()
-    }
-
-    BackHandler(enabled = !localSelectionMode && onBack != null) {
-        onBack?.invoke()
     }
 
     val sortedMacros = remember(keyMap.macros, keyMap.macrosSortOption, keyMap.macrosSortAscending) {
@@ -257,7 +255,7 @@ fun MacrosScreen(
 
                     Box(modifier = Modifier
                         .padding(
-                            bottom = if (isLandscape) 24.dp else (if (onBack != null) 24.dp else 120.dp),
+                            bottom = getScreenBottomPadding(onBack),
                             start = if (isLandscape && rotation == ViewSurface.ROTATION_270) 135.dp else 0.dp,
                             end = if (isLandscape && rotation == ViewSurface.ROTATION_90) 135.dp else 0.dp
                         )
@@ -421,7 +419,7 @@ fun MacrosScreen(
                         val isActive = radialMenuState != null && radialMenuState.sourceId == "FAB_MACROS"
                         FloatingActionButton(
                             onClick = { /* Handled by pointerInput */ },
-                            containerColor = Color.Gray,
+                            containerColor = if (useDark) Color.Gray else Color.DarkGray,
                             contentColor = Color.White,
                             modifier = Modifier
                                 .onGloballyPositioned { fabSize = it.size }
@@ -459,116 +457,170 @@ fun MacrosScreen(
                     if (isStripeMode) 1 else 2
                 }
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(numColumns),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp + startPadding, 
-                        end = 16.dp + endPadding, 
-                        top = topPadding + 16.dp, 
-                        bottom = inner.calculateBottomPadding() + 16.dp + (if (isLandscape) 0.dp else (if (onBack != null) 24.dp else 120.dp))
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Box(
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    item(span = { GridItemSpan(numColumns) }) {
-                        val filters = listOf(MacroFilter.ALL, MacroFilter.SINGLE, MacroFilter.LONG, MacroFilter.DOUBLE, MacroFilter.TRIPLE)
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(filters, key = { it.name }) { filter ->
-                                val isAll = filter == MacroFilter.ALL
-                                val isSelected = if (isAll) selectedFilters.isEmpty() else selectedFilters.contains(filter)
-                                val showCross = isAll && selectedFilters.isNotEmpty()
-
-                                Surface(
-                                    onClick = {
-                                        if (isAll) {
-                                            selectedFilters = emptySet()
-                                        } else {
-                                            selectedFilters = if (selectedFilters.contains(filter)) {
-                                                selectedFilters - filter
-                                            } else {
-                                                selectedFilters + filter
+                    LazyVerticalStaggeredGrid(
+                        state = staggeredGridState,
+                        columns = StaggeredGridCells.Fixed(numColumns),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .dragSelect(
+                                enabled = localSelectionMode,
+                                staggeredGridState = staggeredGridState,
+                                ids = filteredMacros.map { it.id },
+                                selected = selectedMacroIds,
+                                onSelectionChange = { selectedMacroIds = it }
+                            ),
+                        contentPadding = PaddingValues(
+                            start = 16.dp + startPadding, 
+                            end = 16.dp + endPadding, 
+                            top = topPadding + 16.dp, 
+                            bottom = inner.calculateBottomPadding() + 16.dp + (if (isLandscape) 0.dp else getScreenBottomPadding(onBack))
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalItemSpacing = 12.dp
+                    ) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            val restFilters = remember { listOf(MacroFilter.SINGLE, MacroFilter.LONG, MacroFilter.DOUBLE, MacroFilter.TRIPLE) }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                LazyRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(start = 75.dp, end = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    items(restFilters, key = { it.name }) { filter ->
+                                        val isSelected = selectedFilters.contains(filter)
+                                        Surface(
+                                            onClick = {
+                                                selectedFilters = if (selectedFilters.contains(filter)) {
+                                                    selectedFilters - filter
+                                                } else {
+                                                    selectedFilters + filter
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = if (isSelected) textColor else innerCardBg,
+                                            border = if (!isSelected) BorderStroke(1.dp, borderColor) else null,
+                                            modifier = Modifier.height(36.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Text(
+                                                    text = stringResource(filter.labelRes),
+                                                    color = if (isSelected) cardBg else textColor,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
                                             }
                                         }
-                                    },
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = if (isSelected) textColor else innerCardBg,
-                                    border = if (!isSelected) BorderStroke(1.dp, borderColor) else null,
-                                    modifier = Modifier.height(36.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
-                                        if (showCross) {
-                                            Icon(Icons.Default.Close, contentDescription = null, tint = mutedColor, modifier = Modifier.size(16.dp))
-                                        } else {
-                                            Text(
-                                                text = stringResource(filter.labelRes),
-                                                color = if (isSelected) cardBg else textColor,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .fillMaxHeight()
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                0.0f to topBarBg,
+                                                0.7f to topBarBg,
+                                                1.0f to topBarBg.copy(alpha = 0f)
                                             )
+                                        )
+                                        .padding(end = 12.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    val isSelected = selectedFilters.isEmpty()
+                                    val showCross = selectedFilters.isNotEmpty()
+
+                                    Surface(
+                                        onClick = { selectedFilters = emptySet() },
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = if (isSelected) textColor else innerCardBg,
+                                        border = if (!isSelected) BorderStroke(1.dp, borderColor) else null,
+                                        modifier = Modifier.height(36.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            if (showCross) {
+                                                Icon(Icons.Default.Close, contentDescription = null, tint = mutedColor, modifier = Modifier.size(16.dp))
+                                            } else {
+                                                Text(
+                                                    text = stringResource(MacroFilter.ALL.labelRes),
+                                                    color = if (isSelected) cardBg else textColor,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    items(filteredMacros, key = { it.id }) { macro ->
-                        val isSelected = selectedMacroIds.contains(macro.id)
-                        val onSelectToggle = {
-                            selectedMacroIds = if (isSelected) selectedMacroIds - macro.id else selectedMacroIds + macro.id
-                        }
-                        if (isStripeMode) {
-                            StripeMacroItem(
-                                keyMap = keyMap,
-                                macro = macro,
-                                isSelectionMode = localSelectionMode,
-                                isSelected = isSelected,
-                                onSelectToggle = onSelectToggle,
-                                onToggle = { enabled ->
-                                    scope.launch {
-                                        val updated = macro.copy(isEnabled = enabled)
-                                        Config.updateMacro(ctx, updated)
-                                    }
-                                },
-                                onEdit = { onEditMacro(macro) },
-                                onDuplicate = {
-                                    val newMacro = macro.copy(id = UUID.randomUUID().toString(), title = "${macro.title}${ctx.getString(R.string.copy_suffix)}", createdAt = System.currentTimeMillis())
-                                    scope.launch { Config.updateMacro(ctx, newMacro) }
-                                },
-                                onDelete = {
-                                    scope.launch { Config.deleteMacro(ctx, macro.id) }
+                        itemsIndexed(filteredMacros, key = { _, macro -> macro.id }) { index, macro ->
+                            val isSelected = selectedMacroIds.contains(macro.id)
+                            val onSelectToggle = {
+                                selectedMacroIds = if (isSelected) selectedMacroIds - macro.id else selectedMacroIds + macro.id
+                            }
+                                if (isStripeMode) {
+                                    StripeMacroItem(
+                                        keyMap = keyMap,
+                                        macro = macro,
+                                        isSelectionMode = localSelectionMode,
+                                        isSelected = isSelected,
+                                        onSelectToggle = onSelectToggle,
+                                        onToggle = { enabled ->
+                                            scope.launch {
+                                                val updated = macro.copy(isEnabled = enabled)
+                                                Config.updateMacro(ctx, updated)
+                                            }
+                                        },
+                                        onEdit = { onEditMacro(macro) },
+                                        onDuplicate = {
+                                            val newMacro = macro.copy(id = UUID.randomUUID().toString(), title = "${macro.title}${ctx.getString(R.string.copy_suffix)}", createdAt = System.currentTimeMillis())
+                                            scope.launch { Config.updateMacro(ctx, newMacro) }
+                                        },
+                                        onDelete = {
+                                            scope.launch { Config.deleteMacro(ctx, macro.id) }
+                                        }
+                                    )
+                                } else {
+                                    RectangleMacroItem(
+                                        keyMap = keyMap,
+                                        macro = macro,
+                                        isSelectionMode = localSelectionMode,
+                                        isSelected = isSelected,
+                                        onSelectToggle = onSelectToggle,
+                                        onToggle = { enabled ->
+                                            scope.launch {
+                                                val updated = macro.copy(isEnabled = enabled)
+                                                Config.updateMacro(ctx, updated)
+                                            }
+                                        },
+                                        onEdit = { onEditMacro(macro) },
+                                        onDuplicate = {
+                                            val newMacro = macro.copy(id = UUID.randomUUID().toString(), title = "${macro.title}${ctx.getString(R.string.copy_suffix)}", createdAt = System.currentTimeMillis())
+                                            scope.launch { Config.updateMacro(ctx, newMacro) }
+                                        },
+                                        onDelete = {
+                                            scope.launch { Config.deleteMacro(ctx, macro.id) }
+                                        }
+                                    )
                                 }
-                            )
-                        } else {
-                            RectangleMacroItem(
-                                keyMap = keyMap,
-                                macro = macro,
-                                isSelectionMode = localSelectionMode,
-                                isSelected = isSelected,
-                                onSelectToggle = onSelectToggle,
-                                onToggle = { enabled ->
-                                    scope.launch {
-                                        val updated = macro.copy(isEnabled = enabled)
-                                        Config.updateMacro(ctx, updated)
-                                    }
-                                },
-                                onEdit = { onEditMacro(macro) },
-                                onDuplicate = {
-                                    val newMacro = macro.copy(id = UUID.randomUUID().toString(), title = "${macro.title}${ctx.getString(R.string.copy_suffix)}", createdAt = System.currentTimeMillis())
-                                    scope.launch { Config.updateMacro(ctx, newMacro) }
-                                },
-                                onDelete = {
-                                    scope.launch { Config.deleteMacro(ctx, macro.id) }
-                                }
-                            )
                         }
                     }
                 }

@@ -36,6 +36,8 @@ enum class TapSlot(val key: String, val labelRes: Int) : Parcelable {
     VOL_DOWN_TRIPLE("vol_down_triple", R.string.tap_vol_down_triple),
     
     POWER_LONG("power_long", R.string.tap_power_long),
+    CORNER_GESTURE("corner_gesture", R.string.tap_corner_gesture),
+    HEADSET_ASSIST("headset_assist", R.string.tap_headset_assist),
     SHORTCUT("shortcut", R.string.tap_shortcut),
 }
 
@@ -196,6 +198,8 @@ data class KeyMap(
     val volDownDouble: String? = null,
     val volDownTriple: String? = null,
     val powerLong: String? = null,
+    val cornerGesture: String? = null,
+    val headsetAssist: String? = null,
     val theme: AppTheme = AppTheme.AUTO,
     val panelSide: PanelSide = PanelSide.RIGHT,
     val panelYOffset: Float = 0.5f,
@@ -223,6 +227,9 @@ data class KeyMap(
     val isKeyRemappingEnabled: Boolean = true,
     val notesSortOption: ListSortOption = ListSortOption.CREATION_DATE,
     val notesSortAscending: Boolean = false,
+    val autoAddCopiedText: Boolean = true,
+    val autoAddCopiedImage: Boolean = true,
+    val autoAddScreenshot: Boolean = true,
     val hotbarMiddleScreens: List<NavScreen> = listOf(NavScreen.EVENTS, NavScreen.NOTES)
 ) {
     fun forSlot(slot: TapSlot): String? = when (slot) {
@@ -239,6 +246,8 @@ data class KeyMap(
         TapSlot.VOL_DOWN_DOUBLE -> volDownDouble
         TapSlot.VOL_DOWN_TRIPLE -> volDownTriple
         TapSlot.POWER_LONG -> powerLong
+        TapSlot.CORNER_GESTURE -> cornerGesture
+        TapSlot.HEADSET_ASSIST -> headsetAssist
         else -> null
     }
 
@@ -440,6 +449,8 @@ object Config {
             volDownDouble = p[stringPreferencesKey(TapSlot.VOL_DOWN_DOUBLE.key)],
             volDownTriple = p[stringPreferencesKey(TapSlot.VOL_DOWN_TRIPLE.key)],
             powerLong = p[stringPreferencesKey(TapSlot.POWER_LONG.key)],
+            cornerGesture = p[stringPreferencesKey(TapSlot.CORNER_GESTURE.key)],
+            headsetAssist = p[stringPreferencesKey(TapSlot.HEADSET_ASSIST.key)],
             theme = try {
                 AppTheme.valueOf(p[stringPreferencesKey("theme")] ?: AppTheme.AUTO.name)
             } catch (e: Exception) {
@@ -518,6 +529,9 @@ object Config {
                 ListSortOption.CREATION_DATE
             },
             notesSortAscending = p[booleanPreferencesKey("notesSortAscending")] ?: false,
+            autoAddCopiedText = p[booleanPreferencesKey("autoAddCopiedText")] ?: true,
+            autoAddCopiedImage = p[booleanPreferencesKey("autoAddCopiedImage")] ?: true,
+            autoAddScreenshot = p[booleanPreferencesKey("autoAddScreenshot")] ?: true,
             hotbarMiddleScreens = p[stringPreferencesKey("hotbarMiddleScreens")]?.let { str ->
                 str.split(",").mapNotNull { name ->
                     try { NavScreen.valueOf(name) } catch (_: Exception) { null }
@@ -1024,6 +1038,15 @@ object Config {
     }
     suspend fun setNotesSortAscending(ctx: Context, ascending: Boolean) {
         ctx.dataStore.edit { p -> p[booleanPreferencesKey("notesSortAscending")] = ascending }
+    }
+    suspend fun setAutoAddCopiedText(ctx: Context, enabled: Boolean) {
+        ctx.dataStore.edit { p -> p[booleanPreferencesKey("autoAddCopiedText")] = enabled }
+    }
+    suspend fun setAutoAddCopiedImage(ctx: Context, enabled: Boolean) {
+        ctx.dataStore.edit { p -> p[booleanPreferencesKey("autoAddCopiedImage")] = enabled }
+    }
+    suspend fun setAutoAddScreenshot(ctx: Context, enabled: Boolean) {
+        ctx.dataStore.edit { p -> p[booleanPreferencesKey("autoAddScreenshot")] = enabled }
     }
     suspend fun setKeyRemappingEnabled(ctx: Context, enabled: Boolean) {
         ctx.dataStore.edit { p -> p[booleanPreferencesKey("isKeyRemappingEnabled")] = enabled }

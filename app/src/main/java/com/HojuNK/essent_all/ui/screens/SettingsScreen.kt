@@ -3,7 +3,6 @@ package com.HojuNK.essent_all.ui.screens
 import android.app.LocaleManager
 import android.content.Intent
 import android.os.LocaleList
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -25,6 +24,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -38,20 +39,18 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(keyMap: KeyMap, onBack: () -> Unit) {
-    BackHandler(enabled = true) {
-        onBack()
-    }
-
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var isDraggingSlider by remember { mutableStateOf(false) }
     var previewYOffset by remember { mutableFloatStateOf(keyMap.panelYOffset) }
+    var dontAskConvert by remember { mutableStateOf(ClipboardConvertPreferences.getDontAsk(ctx)) }
+    var alwaysConvert by remember { mutableStateOf(ClipboardConvertPreferences.getAlwaysConvert(ctx)) }
 
     val useDark = com.HojuNK.essent_all.LocalUseDark.current
     val topBarBg = if (useDark) Color.Black else Color.White
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val cardBg = if (useDark) Color(0xFF2A2A2A) else Color(0xFFF0F0F0)
+    val cardBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
     val dialogBg = if (useDark) Color(0xFF121212) else Color.White
     val borderColor = if (useDark) Color.Gray else Color.LightGray
 
@@ -101,7 +100,20 @@ fun SettingsScreen(keyMap: KeyMap, onBack: () -> Unit) {
             containerColor = topBarBg
         ) { inner ->
             LazyColumn(modifier = Modifier.fillMaxSize().padding(inner).padding(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            item { OutlinedButton(onClick = { openAccessibilitySettings(ctx) }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.accessibility_settings)) } }
+            item { 
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { openAccessibilitySettings(ctx) }, modifier = Modifier.fillMaxWidth()) { 
+                        Text(stringResource(R.string.accessibility_settings)) 
+                    }
+                    val hasOverlay = hasOverlayPermission(ctx)
+                    OutlinedButton(
+                        onClick = { openOverlaySettings(ctx) }, 
+                        modifier = Modifier.fillMaxWidth()
+                    ) { 
+                        Text(stringResource(R.string.overlay_permission_settings) + if (hasOverlay) " (✓)" else "") 
+                    }
+                }
+            }
             item { HorizontalDivider() }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -224,11 +236,137 @@ fun SettingsScreen(keyMap: KeyMap, onBack: () -> Unit) {
             }
             item { HorizontalDivider() }
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.confirm_deletion), style = MaterialTheme.typography.titleLarge)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.confirm_deletion_desc), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        Switch(checked = keyMap.confirmDeletion, onCheckedChange = { scope.launch { Config.setConfirmDeletion(ctx, it) } })
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Диалоги подтверждения", style = MaterialTheme.typography.titleLarge)
+                    
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            stringResource(R.string.confirm_deletion_desc),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = textColor
+                        )
+                        Switch(
+                            checked = keyMap.confirmDeletion,
+                            onCheckedChange = { scope.launch { Config.setConfirmDeletion(ctx, it) } }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Не спрашивать о переводе текста из буфера обмена в заметки",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = textColor
+                        )
+                        Switch(
+                            checked = dontAskConvert,
+                            onCheckedChange = { checked ->
+                                dontAskConvert = checked
+                                ClipboardConvertPreferences.setPreference(ctx, dontAsk = checked, convert = alwaysConvert)
+                            }
+                        )
+                    }
+
+                    AnimatedVisibility(visible = dontAskConvert) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, start = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Всегда:",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = textColor
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(
+                                    onClick = {
+                                        alwaysConvert = false
+                                        ClipboardConvertPreferences.setPreference(ctx, dontAsk = true, convert = false)
+                                    },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (!alwaysConvert) textColor else (if (useDark) Color(0xFF2A2A2A) else Color(0xFFE0E0E0)),
+                                    border = BorderStroke(1.dp, if (!alwaysConvert) textColor else Color.Gray)
+                                ) {
+                                    Text(
+                                        text = "Оставлять",
+                                        color = if (!alwaysConvert) (if (useDark) Color.Black else Color.White) else textColor,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (!alwaysConvert) FontWeight.Bold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+
+                                Surface(
+                                    onClick = {
+                                        alwaysConvert = true
+                                        ClipboardConvertPreferences.setPreference(ctx, dontAsk = true, convert = true)
+                                    },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (alwaysConvert) textColor else (if (useDark) Color(0xFF2A2A2A) else Color(0xFFE0E0E0)),
+                                    border = BorderStroke(1.dp, if (alwaysConvert) textColor else Color.Gray)
+                                ) {
+                                    Text(
+                                        text = "Переводить",
+                                        color = if (alwaysConvert) (if (useDark) Color.Black else Color.White) else textColor,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (alwaysConvert) FontWeight.Bold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item { HorizontalDivider() }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Заметки", style = MaterialTheme.typography.titleLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Автоматически добавлять скопированный текст", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = textColor)
+                        Switch(
+                            checked = keyMap.autoAddCopiedText,
+                            onCheckedChange = { scope.launch { Config.setAutoAddCopiedText(ctx, it) } }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Автоматически добавлять скопированное изображение", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = textColor)
+                        Switch(
+                            checked = keyMap.autoAddCopiedImage,
+                            onCheckedChange = { scope.launch { Config.setAutoAddCopiedImage(ctx, it) } }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Автоматически добавлять созданный скриншот", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = textColor)
+                        Switch(
+                            checked = keyMap.autoAddScreenshot,
+                            onCheckedChange = { scope.launch { Config.setAutoAddScreenshot(ctx, it) } }
+                        )
                     }
                 }
             }

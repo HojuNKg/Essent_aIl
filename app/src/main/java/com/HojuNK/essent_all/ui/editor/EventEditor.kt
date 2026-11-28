@@ -53,10 +53,6 @@ fun EventAddPanel(
     onDismiss: () -> Unit,
     onSave: (EventRule) -> Unit
 ) {
-    BackHandler(enabled = true) {
-        onDismiss()
-    }
-
     var currentRule by rememberSaveable { mutableStateOf(initialRule) }
     var showIconPicker by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
@@ -101,17 +97,88 @@ fun EventAddPanel(
     var showFullAppPicker by remember { mutableStateOf(false) }
     var showGlyphPatternPicker by remember { mutableStateOf(false) }
 
+    val hasOpenPicker = showIconPicker || showAppMultiPicker || showTimePicker || showRotationPicker ||
+            showLightPicker || showTouchPicker || showSwipePicker || showDelayPicker ||
+            showBrightnessPicker || showMacroPicker || showBrightnessRangePicker ||
+            showBatteryRangePicker || showWifiPicker || showBtPicker || showLocPicker ||
+            showDataPicker || showChargingPicker || showLockPicker || showAirplanePicker ||
+            showNfcPicker || showAutoRotatePicker || showHeadphonesPicker || showDndPicker ||
+            showMotionPicker || showDarkModePicker || showSilentPicker || showVibratePicker ||
+            showHotspotPicker || showVolumePicker || showMediaPicker || showWaitConfirmationPicker ||
+            showUrlPicker || showThemePicker || showAutoBrightnessPicker || showFullAppPicker ||
+            showGlyphPatternPicker
+
+    BackHandler(enabled = hasOpenPicker) {
+        showIconPicker = false
+        showAppMultiPicker = false
+        showTimePicker = false
+        showRotationPicker = false
+        showLightPicker = false
+        showTouchPicker = false
+        showSwipePicker = false
+        showDelayPicker = false
+        showBrightnessPicker = false
+        showMacroPicker = false
+        showBrightnessRangePicker = false
+        showBatteryRangePicker = false
+        showWifiPicker = false
+        showBtPicker = false
+        showLocPicker = false
+        showDataPicker = false
+        showChargingPicker = false
+        showLockPicker = false
+        showAirplanePicker = false
+        showNfcPicker = false
+        showAutoRotatePicker = false
+        showHeadphonesPicker = false
+        showDndPicker = false
+        showMotionPicker = false
+        showDarkModePicker = false
+        showSilentPicker = false
+        showVibratePicker = false
+        showHotspotPicker = false
+        showVolumePicker = false
+        showMediaPicker = false
+        showWaitConfirmationPicker = false
+        showUrlPicker = false
+        showThemePicker = false
+        showAutoBrightnessPicker = false
+        showFullAppPicker = false
+        showGlyphPatternPicker = false
+    }
+
     var editingConditionIndex by remember { mutableIntStateOf(-1) }
     var editingExclusionIndex by remember { mutableIntStateOf(-1) }
     var editingActionIndex by remember { mutableIntStateOf(-1) }
     var pickingForExclusion by remember { mutableStateOf(false) }
     var draggedIndex by remember { mutableIntStateOf(-1) }
+    var draggedConditionIndex by remember { mutableIntStateOf(-1) }
+    var draggedExclusionIndex by remember { mutableIntStateOf(-1) }
+
     var actionIds by rememberSaveable { mutableStateOf(List(currentRule.actions.size) { UUID.randomUUID().toString() }) }
     if (actionIds.size != currentRule.actions.size) {
         if (actionIds.size < currentRule.actions.size) {
             actionIds = actionIds + List(currentRule.actions.size - actionIds.size) { UUID.randomUUID().toString() }
         } else {
             actionIds = actionIds.take(currentRule.actions.size)
+        }
+    }
+
+    var conditionIds by rememberSaveable { mutableStateOf(List(currentRule.conditions.size) { UUID.randomUUID().toString() }) }
+    if (conditionIds.size != currentRule.conditions.size) {
+        if (conditionIds.size < currentRule.conditions.size) {
+            conditionIds = conditionIds + List(currentRule.conditions.size - conditionIds.size) { UUID.randomUUID().toString() }
+        } else {
+            conditionIds = conditionIds.take(currentRule.conditions.size)
+        }
+    }
+
+    var exclusionIds by rememberSaveable { mutableStateOf(List(currentRule.exclusions.size) { UUID.randomUUID().toString() }) }
+    if (exclusionIds.size != currentRule.exclusions.size) {
+        if (exclusionIds.size < currentRule.exclusions.size) {
+            exclusionIds = exclusionIds + List(currentRule.exclusions.size - exclusionIds.size) { UUID.randomUUID().toString() }
+        } else {
+            exclusionIds = exclusionIds.take(currentRule.exclusions.size)
         }
     }
 
@@ -350,6 +417,14 @@ fun EventAddPanel(
                     onDraggedIndexChange = { draggedIndex = it },
                     actionIds = actionIds,
                     onActionIdsChange = { actionIds = it },
+                    draggedConditionIndex = draggedConditionIndex,
+                    onDraggedConditionIndexChange = { draggedConditionIndex = it },
+                    conditionIds = conditionIds,
+                    onConditionIdsChange = { conditionIds = it },
+                    draggedExclusionIndex = draggedExclusionIndex,
+                    onDraggedExclusionIndexChange = { draggedExclusionIndex = it },
+                    exclusionIds = exclusionIds,
+                    onExclusionIdsChange = { exclusionIds = it },
                     onShowTouchPicker = { showTouchPicker = true },
                     onShowSwipePicker = { showSwipePicker = true },
                     onShowDelayPicker = { showDelayPicker = true },
@@ -782,6 +857,14 @@ fun LazyListScope.eventLogicItems(
     onDraggedIndexChange: (Int) -> Unit,
     actionIds: List<String>,
     onActionIdsChange: (List<String>) -> Unit,
+    draggedConditionIndex: Int,
+    onDraggedConditionIndexChange: (Int) -> Unit,
+    conditionIds: List<String>,
+    onConditionIdsChange: (List<String>) -> Unit,
+    draggedExclusionIndex: Int,
+    onDraggedExclusionIndexChange: (Int) -> Unit,
+    exclusionIds: List<String>,
+    onExclusionIdsChange: (List<String>) -> Unit,
     onShowTouchPicker: () -> Unit,
     onShowSwipePicker: () -> Unit,
     onShowDelayPicker: () -> Unit,
@@ -950,52 +1033,95 @@ fun LazyListScope.eventLogicItems(
             modifier = Modifier.clickable { onRuleChange(rule.copy(conditionLogicAll = !rule.conditionLogicAll)) }
         )
         Spacer(Modifier.height(12.dp))
+    }
 
-        rule.conditions.forEachIndexed { index, cond ->
-            ConditionRow(condition = cond, apps = apps, onEdit = { editingConditionIndex(index) }, onDelete = {
-                val newList = rule.conditions.toMutableList().apply { removeAt(index) }
+    itemsIndexed(rule.conditions, key = { index, _ -> conditionIds.getOrElse(index) { index.toString() } }) { index, cond ->
+        ConditionRow(
+            condition = cond,
+            index = index,
+            apps = apps,
+            isExclusion = false,
+            isDragged = draggedConditionIndex == index,
+            onDragStart = { onDraggedConditionIndexChange(index) },
+            onDragEnd = { onDraggedConditionIndexChange(-1) },
+            onEdit = { editingConditionIndex(index) },
+            onMove = { from, to ->
+                if (to in rule.conditions.indices) {
+                    val newList = rule.conditions.toMutableList()
+                    val item = newList.removeAt(from)
+                    newList.add(to, item)
+
+                    val newIds = conditionIds.toMutableList()
+                    val id = newIds.removeAt(from)
+                    newIds.add(to, id)
+
+                    onRuleChange(rule.copy(conditions = newList))
+                    onConditionIdsChange(newIds)
+                    onDraggedConditionIndexChange(to)
+                }
+            },
+            onDelete = {
+                val newConditions = rule.conditions.toMutableList().apply { removeAt(index) }
+                val newIds = conditionIds.toMutableList().apply { removeAt(index) }
+                onRuleChange(rule.copy(conditions = newConditions))
+                onConditionIdsChange(newIds)
+            },
+            onUpdateCondition = { newCond ->
+                val newList = rule.conditions.toMutableList()
+                newList[index] = newCond
                 onRuleChange(rule.copy(conditions = newList))
-            })
-            if (rule.conditionLogicAll && index < rule.conditions.size - 1) {
-                ConnectingLine()
-            } else {
-                Spacer(Modifier.height(12.dp))
             }
+        )
+        val isLast = index == rule.conditions.size - 1
+        if (rule.conditionLogicAll && !isLast) {
+            ConnectingLine()
+        } else {
+            Spacer(Modifier.height(12.dp))
         }
+    }
 
+    item {
         var showAddConditionPicker by remember { mutableStateOf(false) }
         Spacer(Modifier.height(8.dp))
         PanelAddButton(label = "Новое условие", onClick = { showAddConditionPicker = true })
 
         if (showAddConditionPicker) {
-            EventConditionPickerDialog(onPick = { type ->
-                showAddConditionPicker = false
-                when (type) {
-                    "condition:app" -> onShowAppMultiPicker()
-                    "condition:time" -> onShowTimePicker()
-                    "condition:rotation" -> onShowRotationPicker()
-                    "condition:light" -> onShowLightPicker()
-                    "condition:brightness" -> onShowBrightnessRangePicker()
-                    "condition:battery" -> onShowBatteryRangePicker()
-                    "condition:wifi" -> onShowWifiPicker()
-                    "condition:bluetooth" -> onShowBtPicker()
-                    "condition:location" -> onShowLocPicker()
-                    "condition:mobile_data" -> onShowDataPicker()
-                    "condition:charging" -> onShowChargingPicker()
-                    "condition:screen_lock" -> onShowLockPicker()
-                    "condition:airplane_mode" -> onShowAirplanePicker()
-                    "condition:nfc" -> onShowNfcPicker()
-                    "condition:auto_rotate" -> onShowAutoRotatePicker()
-                    "condition:headphones" -> onShowHeadphonesPicker()
-                    "condition:dnd" -> onShowDndPicker()
-                    "condition:motion" -> onShowMotionPicker()
-                    "condition:dark_mode" -> onShowDarkModePicker()
-                    "condition:silent_mode" -> onShowSilentPicker()
-                    "condition:vibrate_mode" -> onShowVibratePicker()
-                    "condition:hotspot" -> onShowHotspotPicker()
-                    "condition:always" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.ALWAYS)))
-                }
-            }, onDismiss = { showAddConditionPicker = false })
+            EventConditionPickerDialog(
+                isExclusion = false,
+                onPick = { type ->
+                    showAddConditionPicker = false
+                    when (type) {
+                        "condition:app" -> {
+                            pickingForExclusion(false)
+                            editingConditionIndex(-1)
+                            onShowAppMultiPicker()
+                        }
+                        "condition:always" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.ALWAYS)))
+                        "condition:time" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.TIME, "00:00-23:59")))
+                        "condition:rotation" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.ROTATION, "PORTRAIT")))
+                        "condition:light" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.LIGHT, "0-100")))
+                        "condition:brightness" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.BRIGHTNESS, "0-100")))
+                        "condition:battery" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.BATTERY, "0-100")))
+                        "condition:wifi" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.WIFI, "ON")))
+                        "condition:bluetooth" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.BLUETOOTH, "ON")))
+                        "condition:location" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.LOCATION, "ON")))
+                        "condition:mobile_data" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.MOBILE_DATA, "ON")))
+                        "condition:charging" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.CHARGING, "ON")))
+                        "condition:screen_lock" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.SCREEN_LOCK, "ON")))
+                        "condition:airplane_mode" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.AIRPLANE_MODE, "ON")))
+                        "condition:nfc" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.NFC, "ON")))
+                        "condition:auto_rotate" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.AUTO_ROTATE, "ON")))
+                        "condition:headphones" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.HEADPHONES, "ON")))
+                        "condition:dnd" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.DND, "ON")))
+                        "condition:motion" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.MOTION, "ON")))
+                        "condition:dark_mode" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.DARK_MODE, "ON")))
+                        "condition:silent_mode" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.SILENT_MODE, "ON")))
+                        "condition:vibrate_mode" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.VIBRATE_MODE, "ON")))
+                        "condition:hotspot" -> onRuleChange(rule.copy(conditions = rule.conditions + EventCondition(ConditionType.HOTSPOT, "ON")))
+                    }
+                },
+                onDismiss = { showAddConditionPicker = false }
+            )
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -1120,159 +1246,94 @@ fun LazyListScope.eventLogicItems(
             modifier = Modifier.clickable { onRuleChange(rule.copy(exclusionLogicAll = !rule.exclusionLogicAll)) }
         )
         Spacer(Modifier.height(12.dp))
+    }
 
-        rule.exclusions.forEachIndexed { index, excl ->
-            ConditionRow(condition = excl, apps = apps, isExclusion = true, onEdit = { pickingForExclusion(true); editingExclusionIndex(index) }, onDelete = {
-                val newList = rule.exclusions.toMutableList().apply { removeAt(index) }
+    itemsIndexed(rule.exclusions, key = { index, _ -> exclusionIds.getOrElse(index) { index.toString() } }) { index, excl ->
+        ConditionRow(
+            condition = excl,
+            index = index,
+            apps = apps,
+            isExclusion = true,
+            isDragged = draggedExclusionIndex == index,
+            onDragStart = { onDraggedExclusionIndexChange(index) },
+            onDragEnd = { onDraggedExclusionIndexChange(-1) },
+            onEdit = { pickingForExclusion(true); editingExclusionIndex(index) },
+            onMove = { from, to ->
+                if (to in rule.exclusions.indices) {
+                    val newList = rule.exclusions.toMutableList()
+                    val item = newList.removeAt(from)
+                    newList.add(to, item)
+
+                    val newIds = exclusionIds.toMutableList()
+                    val id = newIds.removeAt(from)
+                    newIds.add(to, id)
+
+                    onRuleChange(rule.copy(exclusions = newList))
+                    onExclusionIdsChange(newIds)
+                    onDraggedExclusionIndexChange(to)
+                }
+            },
+            onDelete = {
+                val newExclusions = rule.exclusions.toMutableList().apply { removeAt(index) }
+                val newIds = exclusionIds.toMutableList().apply { removeAt(index) }
+                onRuleChange(rule.copy(exclusions = newExclusions))
+                onExclusionIdsChange(newIds)
+            },
+            onUpdateCondition = { newCond ->
+                val newList = rule.exclusions.toMutableList()
+                newList[index] = newCond
                 onRuleChange(rule.copy(exclusions = newList))
-            })
-            if (rule.exclusionLogicAll && index < rule.exclusions.size - 1) {
-                ConnectingLine()
-            } else {
-                Spacer(Modifier.height(12.dp))
             }
+        )
+        val isLast = index == rule.exclusions.size - 1
+        if (rule.exclusionLogicAll && !isLast) {
+            ConnectingLine()
+        } else {
+            Spacer(Modifier.height(12.dp))
         }
+    }
 
+    item {
         var showAddExclusionPicker by remember { mutableStateOf(false) }
         Spacer(Modifier.height(8.dp))
         PanelAddButton(label = "Новое исключение", onClick = { showAddExclusionPicker = true })
         if (showAddExclusionPicker) {
-            EventConditionPickerDialog(onPick = { type ->
-                showAddExclusionPicker = false; pickingForExclusion(true)
-                when (type) {
-                    "condition:app" -> onShowAppMultiPicker()
-                    "condition:time" -> onShowTimePicker()
-                    "condition:rotation" -> onShowRotationPicker()
-                    "condition:light" -> onShowLightPicker()
-                    "condition:brightness" -> onShowBrightnessRangePicker()
-                    "condition:battery" -> onShowBatteryRangePicker()
-                    "condition:wifi" -> onShowWifiPicker()
-                    "condition:bluetooth" -> onShowBtPicker()
-                    "condition:location" -> onShowLocPicker()
-                    "condition:mobile_data" -> onShowDataPicker()
-                    "condition:charging" -> onShowChargingPicker()
-                    "condition:screen_lock" -> onShowLockPicker()
-                    "condition:airplane_mode" -> onShowAirplanePicker()
-                    "condition:nfc" -> onShowNfcPicker()
-                    "condition:auto_rotate" -> onShowAutoRotatePicker()
-                    "condition:headphones" -> onShowHeadphonesPicker()
-                    "condition:dnd" -> onShowDndPicker()
-                    "condition:motion" -> onShowMotionPicker()
-                    "condition:dark_mode" -> onShowDarkModePicker()
-                    "condition:silent_mode" -> onShowSilentPicker()
-                    "condition:vibrate_mode" -> onShowVibratePicker()
-                    "condition:hotspot" -> onShowHotspotPicker()
-                    "condition:always" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.ALWAYS)))
-                }
-            }, onDismiss = { showAddExclusionPicker = false })
-        }
-    }
-}
-
-@Composable
-fun ConditionRow(
-    condition: EventCondition,
-    apps: List<AppInfo>,
-    isExclusion: Boolean = false,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val useDark = com.HojuNK.essent_all.LocalUseDark.current
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
-    val textColor = if (useDark) Color.White else Color.Black
-    val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(110.dp)
-            .background(cardBg, RoundedCornerShape(24.dp))
-            .border(2.dp, borderColor, RoundedCornerShape(24.dp))
-            .padding(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val typeIcon = when(condition.type) {
-                ConditionType.APP -> Icons.Default.Apps
-                ConditionType.TIME -> Icons.Default.Schedule
-                ConditionType.BATTERY -> Icons.Default.BatteryChargingFull
-                ConditionType.LIGHT -> Icons.Default.LightMode
-                else -> Icons.Default.Tune
-            }
-            Icon(typeIcon, null, tint = mutedColor.copy(alpha = 0.7f), modifier = Modifier.size(12.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (isExclusion) "Исключение" else "Условие", color = textColor, style = MaterialTheme.typography.labelSmall)
-            Spacer(Modifier.weight(1f))
-            Icon(
-                Icons.Default.Close, null, tint = textColor,
-                modifier = Modifier.size(16.dp).clickable { onDelete() }
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(innerCardBg, RoundedCornerShape(18.dp))
-                .clickable { onEdit() }
-                .padding(horizontal = 16.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            val label = when (condition.type) {
-                ConditionType.ALWAYS -> stringResource(R.string.always)
-                ConditionType.APP -> {
-                    val pkgs = condition.value.split(",").filter { it.isNotEmpty() }
-                    if (pkgs.isEmpty()) "Любые приложения"
-                    else pkgs.mapNotNull { p -> apps.find { it.pkg == p }?.label }.joinToString(", ")
-                }
-                ConditionType.TIME -> "${stringResource(R.string.time_label)}: ${condition.value}"
-                ConditionType.ROTATION -> {
-                    val rotLabel = when(condition.value) {
-                        "PORTRAIT" -> stringResource(R.string.rotation_portrait)
-                        "FACE_UP" -> stringResource(R.string.rotation_face_up)
-                        "FACE_DOWN" -> stringResource(R.string.rotation_face_down)
-                        "LANDSCAPE_LEFT" -> stringResource(R.string.rotation_landscape_left)
-                        "LANDSCAPE_RIGHT" -> stringResource(R.string.rotation_landscape_right)
-                        else -> condition.value
+            EventConditionPickerDialog(
+                isExclusion = true,
+                onPick = { type ->
+                    showAddExclusionPicker = false
+                    pickingForExclusion(true)
+                    when (type) {
+                        "condition:app" -> {
+                            editingExclusionIndex(-1)
+                            onShowAppMultiPicker()
+                        }
+                        "condition:always" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.ALWAYS)))
+                        "condition:time" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.TIME, "00:00-23:59")))
+                        "condition:rotation" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.ROTATION, "PORTRAIT")))
+                        "condition:light" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.LIGHT, "0-100")))
+                        "condition:brightness" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.BRIGHTNESS, "0-100")))
+                        "condition:battery" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.BATTERY, "0-100")))
+                        "condition:wifi" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.WIFI, "ON")))
+                        "condition:bluetooth" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.BLUETOOTH, "ON")))
+                        "condition:location" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.LOCATION, "ON")))
+                        "condition:mobile_data" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.MOBILE_DATA, "ON")))
+                        "condition:charging" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.CHARGING, "ON")))
+                        "condition:screen_lock" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.SCREEN_LOCK, "ON")))
+                        "condition:airplane_mode" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.AIRPLANE_MODE, "ON")))
+                        "condition:nfc" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.NFC, "ON")))
+                        "condition:auto_rotate" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.AUTO_ROTATE, "ON")))
+                        "condition:headphones" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.HEADPHONES, "ON")))
+                        "condition:dnd" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.DND, "ON")))
+                        "condition:motion" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.MOTION, "ON")))
+                        "condition:dark_mode" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.DARK_MODE, "ON")))
+                        "condition:silent_mode" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.SILENT_MODE, "ON")))
+                        "condition:vibrate_mode" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.VIBRATE_MODE, "ON")))
+                        "condition:hotspot" -> onRuleChange(rule.copy(exclusions = rule.exclusions + EventCondition(ConditionType.HOTSPOT, "ON")))
                     }
-                    stringResource(R.string.orientation_label, rotLabel)
-                }
-                ConditionType.LIGHT -> {
-                    if (condition.value.contains("-")) {
-                        val parts = condition.value.split("-")
-                        stringResource(R.string.light_range_label, parts[0].toInt(), parts[1].toInt())
-                    } else "${stringResource(R.string.light_label)}: ${condition.value}"
-                }
-                ConditionType.BRIGHTNESS -> {
-                    val parts = condition.value.split("-")
-                    "${stringResource(R.string.brightness_label)}: ${stringResource(R.string.range_percent_label, parts.getOrNull(0)?.toInt() ?: 0, parts.getOrNull(1)?.toInt() ?: 100)}"
-                }
-                ConditionType.BATTERY -> {
-                    val parts = condition.value.split("-")
-                    "${stringResource(R.string.battery_label)}: ${stringResource(R.string.range_percent_label, parts.getOrNull(0)?.toInt() ?: 0, parts.getOrNull(1)?.toInt() ?: 100)}"
-                }
-                ConditionType.WIFI -> "${stringResource(R.string.wifi_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.BLUETOOTH -> "${stringResource(R.string.bt_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.LOCATION -> "${stringResource(R.string.location_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.MOBILE_DATA -> "${stringResource(R.string.mobile_data_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.CHARGING -> "${stringResource(R.string.charging_label)}: ${if (condition.value == "ON") stringResource(R.string.state_connected) else stringResource(R.string.state_none)}"
-                ConditionType.SCREEN_LOCK -> "${stringResource(R.string.screen_lock_label)}: ${if (condition.value == "ON") stringResource(R.string.state_locked) else stringResource(R.string.state_unlocked)}"
-                ConditionType.AIRPLANE_MODE -> "${stringResource(R.string.airplane_mode_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.NFC -> "${stringResource(R.string.nfc_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.AUTO_ROTATE -> "${stringResource(R.string.auto_rotate_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.HEADPHONES -> "${stringResource(R.string.headphones_label)}: ${if (condition.value == "ON") stringResource(R.string.state_present) else stringResource(R.string.state_none)}"
-                ConditionType.DND -> "${stringResource(R.string.dnd_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.MOTION -> "${stringResource(R.string.motion_label)}: ${if (condition.value == "ON") stringResource(R.string.state_moving) else stringResource(R.string.state_still)}"
-                ConditionType.DARK_MODE -> "${stringResource(R.string.dark_mode_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.SILENT_MODE -> "${stringResource(R.string.silent_mode_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.VIBRATE_MODE -> "${stringResource(R.string.vibrate_mode_label)}: ${if (condition.value == "ON") stringResource(R.string.state_on_short) else stringResource(R.string.state_off_short)}"
-                ConditionType.HOTSPOT -> "${stringResource(R.string.hotspot_label)}: ${if (condition.value == "ON") stringResource(R.string.state_active) else stringResource(R.string.state_none)}"
-                else -> condition.value
-            }
-            Text(label, color = textColor, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+                onDismiss = { showAddExclusionPicker = false }
+            )
         }
     }
 }
@@ -1284,14 +1345,16 @@ private data class KeyCategory(
 
 private val keyCategories = listOf(
     KeyCategory(R.string.section_essential_key, listOf(TapSlot.SINGLE, TapSlot.LONG, TapSlot.DOUBLE, TapSlot.TRIPLE)),
-    KeyCategory(R.string.section_power_button, listOf(TapSlot.POWER_LONG)),
+    KeyCategory(R.string.section_power_btn, listOf(TapSlot.POWER_LONG)),
+    KeyCategory(R.string.section_corner_gesture, listOf(TapSlot.CORNER_GESTURE)),
+    KeyCategory(R.string.section_headset_assist, listOf(TapSlot.HEADSET_ASSIST)),
     KeyCategory(R.string.section_volume_up, listOf(TapSlot.VOL_UP_SINGLE, TapSlot.VOL_UP_LONG, TapSlot.VOL_UP_DOUBLE, TapSlot.VOL_UP_TRIPLE)),
     KeyCategory(R.string.section_volume_down, listOf(TapSlot.VOL_DOWN_SINGLE, TapSlot.VOL_DOWN_LONG, TapSlot.VOL_DOWN_DOUBLE, TapSlot.VOL_DOWN_TRIPLE))
 )
 
 private fun TapSlot.getPressIndex(): Int = when (this) {
-    TapSlot.SINGLE, TapSlot.VOL_UP_SINGLE, TapSlot.VOL_DOWN_SINGLE -> 0
-    TapSlot.LONG, TapSlot.VOL_UP_LONG, TapSlot.VOL_DOWN_LONG, TapSlot.POWER_LONG -> 1
+    TapSlot.SINGLE, TapSlot.VOL_UP_SINGLE, TapSlot.VOL_DOWN_SINGLE, TapSlot.CORNER_GESTURE -> 0
+    TapSlot.LONG, TapSlot.VOL_UP_LONG, TapSlot.VOL_DOWN_LONG, TapSlot.POWER_LONG, TapSlot.HEADSET_ASSIST -> 1
     TapSlot.DOUBLE, TapSlot.VOL_UP_DOUBLE, TapSlot.VOL_DOWN_DOUBLE -> 2
     TapSlot.TRIPLE, TapSlot.VOL_UP_TRIPLE, TapSlot.VOL_DOWN_TRIPLE -> 3
     else -> 0
@@ -1300,6 +1363,8 @@ private fun TapSlot.getPressIndex(): Int = when (this) {
 private fun TapSlot.getPressLabelRes(): Int = when (this) {
     TapSlot.SINGLE, TapSlot.VOL_UP_SINGLE, TapSlot.VOL_DOWN_SINGLE -> R.string.press_single
     TapSlot.LONG, TapSlot.VOL_UP_LONG, TapSlot.VOL_DOWN_LONG, TapSlot.POWER_LONG -> R.string.press_hold
+    TapSlot.CORNER_GESTURE -> R.string.press_swipe
+    TapSlot.HEADSET_ASSIST -> R.string.press_tap_hold
     TapSlot.DOUBLE, TapSlot.VOL_UP_DOUBLE, TapSlot.VOL_DOWN_DOUBLE -> R.string.press_double
     TapSlot.TRIPLE, TapSlot.VOL_UP_TRIPLE, TapSlot.VOL_DOWN_TRIPLE -> R.string.press_triple
     else -> labelRes

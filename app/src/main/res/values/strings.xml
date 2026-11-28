@@ -6,6 +6,7 @@
     <!-- Settings -->
     <string name="settings">Настройки</string>
     <string name="accessibility_settings">Настройки спец. возможностей</string>
+    <string name="overlay_permission_settings">Разрешение «Поверх других окон»</string>
     <string name="app_theme">Тема приложения</string>
     <string name="theme_auto">Авто</string>
     <string name="theme_light">Светлая</string>
@@ -39,13 +40,20 @@
     <string name="tap_vol_down_double">Громкость - (Двойное)</string>
     <string name="tap_vol_down_triple">Громкость - (Тройное)</string>
 
-    <string name="tap_power_long">Кнопка питания (удержание)</string>
+    <string name="tap_power_long">Кнопка питания (Удержание)</string>
+    <string name="tap_corner_gesture">Жест из угла (Смахивание)</string>
+    <string name="tap_headset_assist">Вызов гарнитурой (Bluetooth)</string>
     <string name="tap_shortcut">Ярлык ивента</string>
 
     <string name="section_essential_key">Essential Key</string>
     <string name="section_volume_up">Клавиша громкости +</string>
     <string name="section_volume_down">Клавиша громкости -</string>
-    <string name="section_power_button">Кнопка питания</string>
+    <string name="section_power_button">Цифровой помощник</string>
+    <string name="section_power_btn">Кнопка питания</string>
+    <string name="section_corner_gesture">Жест из угла</string>
+    <string name="section_headset_assist">Вызов гарнитурой</string>
+    <string name="press_swipe">Смахивание</string>
+    <string name="press_tap_hold">Нажатие / Удержание</string>
 
     <string name="assistant_permission_title">Выбор ассистента</string>
     <string name="assistant_permission_msg">Чтобы перехватить удержание кнопки питания, необходимо выбрать Essent.aI в качестве ассистента по умолчанию в настройках системы.</string>
@@ -209,6 +217,8 @@
     <string name="filter_in_group">В группе</string>
     <string name="filter_out_group">Вне группы</string>
     <string name="filter_with_badge">С ярлыком</string>
+    <string name="filter_without_badge">Без ярлыка</string>
+    <string name="notes_search_hint">Поиск по заметкам</string>
     <string name="batch_enable">Вкл</string>
     <string name="batch_disable">Выкл</string>
     <string name="batch_add_to_group">В группу</string>

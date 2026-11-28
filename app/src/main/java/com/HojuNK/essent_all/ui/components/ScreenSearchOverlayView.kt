@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -43,7 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.HojuNK.essent_all.ui.components.*
+import com.HojuNK.essent_all.util.OcrEngineMode
+import com.HojuNK.essent_all.util.ScreenOcrHelper
 import com.HojuNK.essent_all.util.ScreenTextItem
 import com.HojuNK.essent_all.util.ScreenTranslatorHelper
 import com.HojuNK.essent_all.util.SupportedLanguage
@@ -62,6 +64,12 @@ fun ScreenSearchOverlayContent(
     var translatedText by remember { mutableStateOf<String?>(null) }
     var detectedSourceLangTag by remember { mutableStateOf<String?>(null) }
     var isTranslating by remember { mutableStateOf(false) }
+
+    val scope = rememberCoroutineScope()
+    var activeTextItems by remember(textItems) { mutableStateOf(textItems) }
+    var currentEngineMode by remember { mutableStateOf(OcrEngineMode.getSavedEngineMode(context)) }
+    var showEnginePicker by remember { mutableStateOf(false) }
+    var isRescanning by remember { mutableStateOf(false) }
 
     var targetLanguage by remember {
         mutableStateOf(TranslationLanguages.getSavedTargetLanguage(context))
@@ -97,6 +105,20 @@ fun ScreenSearchOverlayContent(
         }
     }
 
+    fun rescanWithEngine(mode: OcrEngineMode) {
+        if (screenshot == null) return
+        isRescanning = true
+        currentEngineMode = mode
+        OcrEngineMode.saveEngineMode(context, mode)
+        val ocrHelper = ScreenOcrHelper(context)
+        ocrHelper.recognizeBitmap(screenshot, mode) { newItems ->
+            activeTextItems = newItems
+            isRescanning = false
+            selectedItem = null
+            translatedText = null
+        }
+    }
+
     val configuration = LocalConfiguration.current
     val isPortrait = configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
 
@@ -111,8 +133,9 @@ fun ScreenSearchOverlayContent(
     val contentScale = if (isPortrait) ContentScale.FillWidth else ContentScale.FillHeight
     val alignment = when {
         isPortrait -> Alignment.BottomCenter
-        rotation == Surface.ROTATION_270 -> Alignment.CenterEnd
-        else -> Alignment.CenterStart
+        rotation == Surface.ROTATION_90 -> Alignment.CenterEnd
+        rotation == Surface.ROTATION_270 -> Alignment.CenterStart
+        else -> Alignment.CenterEnd
     }
 
     val density = LocalDensity.current
@@ -147,7 +170,7 @@ fun ScreenSearchOverlayContent(
                 scaleY = scale
                 val scaledW = bmpW * scale
                 imgY = 0f
-                imgX = if (rotation == Surface.ROTATION_270) {
+                imgX = if (rotation == Surface.ROTATION_90 || rotation != Surface.ROTATION_270) {
                     containerW - scaledW
                 } else {
                     0f
@@ -170,9 +193,9 @@ fun ScreenSearchOverlayContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(textItems, imgX, imgY, scaleX, scaleY) {
+                .pointerInput(activeTextItems, imgX, imgY, scaleX, scaleY) {
                     detectTapGestures { tapOffset ->
-                        val tapped = textItems.find { item ->
+                        val tapped = activeTextItems.find { item ->
                             val r = item.boundingBox
                             val left = imgX + r.left * scaleX
                             val right = imgX + r.right * scaleX
@@ -186,11 +209,23 @@ fun ScreenSearchOverlayContent(
                         translatedText = null
                         detectedSourceLangTag = null
                         isTranslating = false
+
+                        tapped?.let { item ->
+                            if (screenshot != null && !item.refined) {
+                                scope.launch {
+                                    val refinedItem = ScreenOcrHelper.get(context).refineLine(screenshot, item)
+                                    if (selectedItem?.id == item.id) {
+                                        selectedItem = refinedItem
+                                    }
+                                    activeTextItems = activeTextItems.map { if (it.id == item.id) refinedItem else it }
+                                }
+                            }
+                        }
                     }
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                textItems.forEach { item ->
+                activeTextItems.forEach { item ->
                     val r = item.boundingBox
                     val isSelected = selectedItem?.id == item.id
                     val strokeWidth = if (isSelected) 3.5.dp.toPx() else 1.5.dp.toPx()
@@ -234,15 +269,44 @@ fun ScreenSearchOverlayContent(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "ПОИСК ПО ЭКРАНУ",
+                            color = accentColor,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            letterSpacing = 0.8.sp
+                        )
+                        Surface(
+                            color = Color.White.copy(alpha = 0.15f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.clickable { showEnginePicker = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "[${currentEngineMode.badge}]",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = "ПОИСК ПО ЭКРАНУ",
-                        color = accentColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        letterSpacing = 1.sp
-                    )
-                    Text(
-                        text = "Найдено текстовых блоков: ${textItems.size}",
+                        text = if (isRescanning) "Сканирование..." else "Найдено текстовых блоков: ${activeTextItems.size}",
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 12.sp
                     )
@@ -256,7 +320,7 @@ fun ScreenSearchOverlayContent(
                         onClick = {
                             if (screenshot != null) {
                                 val bitmapToSearch = selectedItem?.let { item ->
-                                    cropBitmap(screenshot, item.boundingBox)
+                                    cropBitmap(screenshot, item.boundingBox, paddingPx = 8)
                                 } ?: screenshot
                                 searchImageWithGoogleLens(context, bitmapToSearch)
                                 onClose()
@@ -291,6 +355,58 @@ fun ScreenSearchOverlayContent(
             }
         }
 
+        // Empty state card when 0 items found
+        if (activeTextItems.isEmpty() && !isRescanning) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = Color(0xFF1B1B1B).copy(alpha = 0.9f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SearchOff,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.6f),
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Text(
+                            text = "Текст не найден",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Движок [${currentEngineMode.badge}] не обнаружил текстовых блоков. Нажмите на плашку [${currentEngineMode.badge}] вверху или кнопку ниже, чтобы сменить модель.",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 13.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Button(
+                            onClick = { rescanWithEngine(OcrEngineMode.AUTO) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Переключить на Автовыбор [auto]", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+
         // Bottom Card for Selected Text
         selectedItem?.let { item ->
             Box(
@@ -319,13 +435,32 @@ fun ScreenSearchOverlayContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "РАСПОЗНАННЫЙ ТЕКСТ",
-                                color = accentColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "РАСПОЗНАННЫЙ ТЕКСТ",
+                                    color = accentColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
+                                )
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.15f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.clickable { showEnginePicker = true }
+                                ) {
+                                    Text(
+                                        text = "[${item.engineTag}]",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+
                             IconButton(
                                 onClick = { selectedItem = null },
                                 modifier = Modifier.size(24.dp)
@@ -509,7 +644,7 @@ fun ScreenSearchOverlayContent(
                             IconButton(
                                 onClick = {
                                     if (screenshot != null) {
-                                        val cropped = cropBitmap(screenshot, item.boundingBox)
+                                        val cropped = cropBitmap(screenshot, item.boundingBox, paddingPx = 8)
                                         searchImageWithGoogleLens(context, cropped)
                                         onClose()
                                     }
@@ -549,71 +684,185 @@ fun ScreenSearchOverlayContent(
             }
         }
 
-        // Language Selector Dialog
-        if (showLanguagePicker) {
-            AlertDialog(
-                onDismissRequest = { showLanguagePicker = false },
-                containerColor = Color(0xFF222222),
-                title = {
-                    Text(
-                        text = "Выберите язык перевода",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                },
-                text = {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 280.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+        // OCR Engine Selector In-Overlay Panel
+        if (showEnginePicker) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.7f))
+                    .clickable { showEnginePicker = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = Color(0xFF222222),
+                    shape = RoundedCornerShape(24.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .fillMaxWidth(0.9f)
+                        .clickable(enabled = false) {}
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        items(TranslationLanguages.ALL) { lang ->
-                            val isSelected = lang.code == targetLanguage.code
-                            Surface(
-                                color = if (isSelected) Color.White else Color.Transparent,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        targetLanguage = lang
-                                        TranslationLanguages.saveTargetLanguage(context, lang.code)
-                                        showLanguagePicker = false
-                                        selectedItem?.let { item ->
-                                            performTranslation(item.text, lang)
-                                        }
-                                    }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "ДВИЖОК РАСПОЗНАНАНИЯ (OCR)",
+                                color = accentColor,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                letterSpacing = 0.8.sp
+                            )
+                            IconButton(
+                                onClick = { showEnginePicker = false },
+                                modifier = Modifier.size(24.dp)
                             ) {
-                                Row(
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = Color.Gray
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OcrEngineMode.entries.forEach { mode ->
+                                val isSelected = mode == currentEngineMode
+                                Surface(
+                                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .clickable {
+                                            showEnginePicker = false
+                                            rescanWithEngine(mode)
+                                        }
                                 ) {
-                                    Text(
-                                        text = lang.name,
-                                        color = if (isSelected) Color.Black else Color.White,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = Color.Black,
-                                            modifier = Modifier.size(18.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            color = if (isSelected) Color.Black else Color.White,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 14.sp
+                                        )
+                                        Text(
+                                            text = "[${mode.badge}]",
+                                            color = if (isSelected) Color.Black.copy(alpha = 0.7f) else Color.Gray,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
                             }
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showLanguagePicker = false }) {
-                        Text("Отмена", color = Color.White)
+                }
+            }
+        }
+
+        // Language Selector In-Overlay Panel
+        if (showLanguagePicker) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.7f))
+                    .clickable { showLanguagePicker = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = Color(0xFF222222),
+                    shape = RoundedCornerShape(24.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .fillMaxWidth(0.9f)
+                        .clickable(enabled = false) {}
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "ВЫБЕРИТЕ ЯЗЫК ПЕРЕВОДА",
+                                color = accentColor,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                letterSpacing = 0.8.sp
+                            )
+                            IconButton(
+                                onClick = { showLanguagePicker = false },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = Color.Gray
+                                )
+                            }
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 300.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(TranslationLanguages.ALL) { lang ->
+                                val isSelected = lang.code == targetLanguage.code
+                                Surface(
+                                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            targetLanguage = lang
+                                            TranslationLanguages.saveTargetLanguage(context, lang.code)
+                                            showLanguagePicker = false
+                                            selectedItem?.let { item ->
+                                                performTranslation(item.text, lang)
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = lang.name,
+                                            color = if (isSelected) Color.Black else Color.White,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            fontSize = 14.sp
+                                        )
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = Color.Black,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            )
+            }
         }
     }
 }

@@ -1,6 +1,5 @@
 package com.HojuNK.essent_all.ui.editor
 
-import androidx.activity.compose.BackHandler
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -71,10 +70,6 @@ fun GlyphAddPanel(
     onDismiss: () -> Unit,
     onSave: (Macro) -> Unit
 ) {
-    BackHandler(enabled = true) {
-        onDismiss()
-    }
-
     var currentPattern by rememberSaveable { mutableStateOf(initialPattern) }
     var undoStack by remember { mutableStateOf(listOf<Macro>()) }
     var redoStack by remember { mutableStateOf(listOf<Macro>()) }

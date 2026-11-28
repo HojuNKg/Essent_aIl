@@ -5,14 +5,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import com.HojuNK.essent_all.ClipboardConvertPreferences
 import com.HojuNK.essent_all.ui.components.FontManager
 import com.HojuNK.essent_all.ui.components.FontItem
 import com.HojuNK.essent_all.ui.components.StructureType
 import com.HojuNK.essent_all.ui.components.StructureSelectionBar
 import com.HojuNK.essent_all.ui.components.handleEnterAndAutoStructure
-import com.HojuNK.essent_all.ui.components.renumberLinesIfNeeded
 import com.HojuNK.essent_all.ui.components.formatCheckboxesInAnnotatedString
 import com.HojuNK.essent_all.ui.components.applyStructureToTextBlock
+import com.HojuNK.essent_all.ui.components.isFormatFullyApplied
 import com.HojuNK.essent_all.ui.components.isStructureActive
 import androidx.core.content.res.ResourcesCompat
 import androidx.compose.ui.text.font.Typeface
@@ -80,6 +81,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -371,31 +373,28 @@ fun FontOptionItem(
 }
 
 fun isFormatActive(tfv: TextFieldValue, formatType: FormatType): Boolean {
-    val start = minOf(tfv.selection.start, tfv.selection.end)
-    val end = maxOf(tfv.selection.start, tfv.selection.end)
     val annotated = tfv.annotatedString
     if (annotated.isEmpty()) return false
+    val textLength = annotated.length
+    val startRaw = minOf(tfv.selection.start, tfv.selection.end).coerceIn(0, textLength)
+    val endRaw = maxOf(tfv.selection.start, tfv.selection.end).coerceIn(0, textLength)
 
-    val checkIdx = if (start == end) start.coerceAtMost(annotated.length - 1).coerceAtLeast(0) else start
-    if (checkIdx >= annotated.length) return false
+    val start = if (startRaw == endRaw) 0 else startRaw
+    val end = if (startRaw == endRaw) textLength else endRaw
 
-    for (range in annotated.spanStyles) {
-        val inRange = if (start == end) {
-            checkIdx in range.start until range.end
-        } else {
-            range.start < end && range.end > start
-        }
-        if (inRange) {
-            when (formatType) {
-                FormatType.BOLD -> if (range.item.fontWeight == FontWeight.Bold || (range.item.fontWeight?.weight ?: 400) >= 700) return true
-                FormatType.ITALIC -> if (range.item.fontStyle == FontStyle.Italic) return true
-                FormatType.UNDERLINE -> if (range.item.textDecoration == TextDecoration.Underline) return true
-                FormatType.COLOR -> if (range.item.color != Color.Unspecified && range.item.color != Color.White) return true
-                else -> {}
-            }
-        }
+    if (start >= end) return false
+
+    val predicate: (SpanStyle) -> Boolean = when (formatType) {
+        FormatType.BOLD -> { style -> style.fontWeight == FontWeight.Bold || (style.fontWeight?.weight ?: 400) >= 700 }
+        FormatType.ITALIC -> { style -> style.fontStyle == FontStyle.Italic }
+        FormatType.UNDERLINE -> { style -> style.textDecoration?.contains(TextDecoration.Underline) == true }
+        FormatType.COLOR -> { style -> style.color != Color.Unspecified && style.color != Color.White }
+        FormatType.SIZE -> { style -> style.fontSize != TextUnit.Unspecified }
+        FormatType.FONT -> { style -> style.fontFamily != null }
+        FormatType.CLEAR -> { _ -> false }
     }
-    return false
+
+    return isFormatFullyApplied(annotated.spanStyles, start, end, predicate)
 }
 
 fun isStructureActive(tfv: TextFieldValue): Boolean {
@@ -472,12 +471,15 @@ fun saveBitmapToInternalStorage(context: Context, bitmap: Bitmap): String {
     return imageFile.absolutePath
 }
 
-fun copyUriToInternalStorage(context: Context, uri: Uri): String? {
+fun copyUriToInternalStorage(context: Context, uri: Uri, isClipboard: Boolean = false): String? {
     return try {
         val inputStream = context.contentResolver.openInputStream(uri) ?: return null
         val imagesDir = File(context.filesDir, "note_images")
         if (!imagesDir.exists()) imagesDir.mkdirs()
-        val imageFile = File(imagesDir, "img_${UUID.randomUUID()}.png")
+        val uriStr = uri.toString().lowercase()
+        val isClipUri = isClipboard || uriStr.contains("gboard") || uriStr.contains("keyboard") || uriStr.contains("clip") || uriStr.contains("inputmethod")
+        val prefix = if (isClipUri) "clip_gboard_" else "gallery_img_"
+        val imageFile = File(imagesDir, "${prefix}${UUID.randomUUID()}.png")
         FileOutputStream(imageFile).use { out ->
             inputStream.copyTo(out)
         }
@@ -507,7 +509,7 @@ fun annotatedStringToJson(annotatedString: AnnotatedString): String {
             spanObj.put("underline", true)
         }
         if (style.color != Color.Unspecified) {
-            spanObj.put("color", String.format(java.util.Locale.US, "#%06X", (0xFFFFFF and style.color.toArgb())))
+            spanObj.put("color", formatNoteColor(style.color))
         }
         if (style.fontSize != TextUnit.Unspecified) {
             spanObj.put("fontSize", style.fontSize.value)
@@ -539,7 +541,6 @@ fun jsonToAnnotatedString(jsonStr: String): AnnotatedString {
                 val isBold = spanObj.optBoolean("bold", false)
                 val isItalic = spanObj.optBoolean("italic", false)
                 val isUnderline = spanObj.optBoolean("underline", false)
-                val colorStr = spanObj.optString("color", "")
                 val fontSizeVal = spanObj.optDouble("fontSize", -1.0)
                 val fontFamilyStr = spanObj.optString("fontFamily", "")
 
@@ -548,10 +549,9 @@ fun jsonToAnnotatedString(jsonStr: String): AnnotatedString {
                     if (isBold) spanStyle = spanStyle.copy(fontWeight = FontWeight.Bold)
                     if (isItalic) spanStyle = spanStyle.copy(fontStyle = FontStyle.Italic)
                     if (isUnderline) spanStyle = spanStyle.copy(textDecoration = TextDecoration.Underline)
-                    if (colorStr.isNotEmpty()) {
-                        try {
-                            spanStyle = spanStyle.copy(color = Color(android.graphics.Color.parseColor(colorStr)))
-                        } catch (e: Exception) {}
+                    val parsedColor = parseNoteColor(spanObj.opt("color"))
+                    if (parsedColor != null) {
+                        spanStyle = spanStyle.copy(color = parsedColor)
                     }
                     if (fontSizeVal >= 0) {
                         spanStyle = spanStyle.copy(fontSize = fontSizeVal.toFloat().sp)
@@ -662,16 +662,17 @@ fun applyStyleToNotesString(
         return AnnotatedString(text = cleanedText, spanStyles = mergeAdjacentSpans(newSpans))
     }
 
-    val overlappingSpans = existingSpans.filter { it.start < end && it.end > start }
-    val isAlreadyApplied = when (formatType) {
-        FormatType.BOLD -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.fontWeight == FontWeight.Bold }
-        FormatType.ITALIC -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.fontStyle == FontStyle.Italic }
-        FormatType.UNDERLINE -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.textDecoration?.contains(TextDecoration.Underline) == true }
-        FormatType.COLOR -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.color == colorValue }
-        FormatType.SIZE -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.fontSize == (16 + sizeOffset).sp }
-        FormatType.FONT -> overlappingSpans.isNotEmpty() && overlappingSpans.all { it.item.fontFamily == fontFamilyValue }
-        else -> false
+    val predicate: (SpanStyle) -> Boolean = when (formatType) {
+        FormatType.BOLD -> { style -> style.fontWeight == FontWeight.Bold }
+        FormatType.ITALIC -> { style -> style.fontStyle == FontStyle.Italic }
+        FormatType.UNDERLINE -> { style -> style.textDecoration?.contains(TextDecoration.Underline) == true }
+        FormatType.COLOR -> { style -> style.color == colorValue }
+        FormatType.SIZE -> { style -> style.fontSize == (16 + sizeOffset).sp }
+        FormatType.FONT -> { style -> style.fontFamily == fontFamilyValue }
+        FormatType.CLEAR -> { _ -> false }
     }
+
+    val isAlreadyApplied = isFormatFullyApplied(existingSpans, start, end, predicate)
 
     val newSpans = mutableListOf<AnnotatedString.Range<SpanStyle>>()
 
@@ -884,6 +885,11 @@ fun NotesEditor(
         }
     }
 
+    var savedOriginalContent by remember(noteItem) { mutableStateOf(noteItem?.content ?: "") }
+    var currentIsNote by remember(noteItem) { mutableStateOf(noteItem?.isNote ?: false) }
+    var showConvertDialog by remember { mutableStateOf(false) }
+    var pendingExitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
     val useDark = com.HojuNK.essent_all.LocalUseDark.current
     val topBarBg = if (useDark) Color.Black else Color.White
     val textColor = if (useDark) Color.White else Color.Black
@@ -912,12 +918,15 @@ fun NotesEditor(
     var undoStack by remember { mutableStateOf(listOf<List<NoteBlockItem>>()) }
     var redoStack by remember { mutableStateOf(listOf<List<NoteBlockItem>>()) }
 
-    val saveCurrentNote = {
+    fun performFinalSave(convertIsNote: Boolean, onComplete: () -> Unit) {
         val finalContent = buildContentFromBlocks(activeNoteBlocks)
         if (finalContent.isNotBlank()) {
+            savedOriginalContent = finalContent
+            currentIsNote = convertIsNote
             if (noteItem != null) {
                 val updated = noteItem.copy(
-                    content = finalContent
+                    content = finalContent,
+                    isNote = convertIsNote
                 )
                 ClipboardHistoryManager.updateItem(context, updated)
                 onNoteSaved?.invoke()
@@ -929,13 +938,41 @@ fun NotesEditor(
             Toast.makeText(context, "Заметка сохранена", Toast.LENGTH_SHORT).show()
             isEditingMode = false
         }
+        onComplete()
+    }
+
+    fun requestSaveAndExit(onComplete: () -> Unit) {
+        if (!isEditingMode && !isCreatingNew) {
+            onComplete()
+            return
+        }
+
+        val currentContent = buildContentFromBlocks(activeNoteBlocks)
+        val hasContentChanged = noteItem != null && currentContent != savedOriginalContent
+        val isFromClipboard = noteItem != null && !currentIsNote
+
+        if (isFromClipboard && hasContentChanged) {
+            if (ClipboardConvertPreferences.getDontAsk(context)) {
+                val shouldConvert = ClipboardConvertPreferences.getAlwaysConvert(context)
+                performFinalSave(shouldConvert, onComplete)
+            } else {
+                pendingExitAction = onComplete
+                showConvertDialog = true
+            }
+        } else {
+            performFinalSave(currentIsNote, onComplete)
+        }
+    }
+
+    val saveCurrentNote = {
+        requestSaveAndExit(onComplete = {})
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            val savedPath = copyUriToInternalStorage(context, uri)
+            val savedPath = copyUriToInternalStorage(context, uri, isClipboard = false)
             if (savedPath != null) {
                 activeNoteBlocks = activeNoteBlocks + NoteBlockItem.ImageBlock(path = savedPath)
                 Toast.makeText(context, "Фото добавлено", Toast.LENGTH_SHORT).show()
@@ -973,8 +1010,8 @@ fun NotesEditor(
             showCanvasDialog = false
         } else if (showAttachmentMenu) {
             showAttachmentMenu = false
-        } else if (isEditingMode && noteItem != null && !isCreatingNew) {
-            isEditingMode = false
+        } else if (isEditingMode) {
+            requestSaveAndExit(onComplete = { isEditingMode = false })
         } else {
             onBack()
         }
@@ -1030,8 +1067,8 @@ fun NotesEditor(
                             showCanvasDialog = false
                         } else if (showAttachmentMenu) {
                             showAttachmentMenu = false
-                        } else if (isEditingMode && noteItem != null && !isCreatingNew) {
-                            isEditingMode = false
+                        } else if (isEditingMode) {
+                            requestSaveAndExit(onComplete = { isEditingMode = false })
                         } else {
                             onBack()
                         }
@@ -1111,7 +1148,7 @@ fun NotesEditor(
                                     val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                     if (targetBlock is NoteBlockItem.TextBlock) {
                                         val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.COLOR, color)
+                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.COLOR, color)
                                         val mutable = activeNoteBlocks.toMutableList()
                                         mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
                                         activeNoteBlocks = mutable
@@ -1133,7 +1170,7 @@ fun NotesEditor(
                                         val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                         if (targetBlock is NoteBlockItem.TextBlock) {
                                             val currentTfv = targetBlock.textFieldValue
-                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.CLEAR, Color.Unspecified)
+                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.CLEAR, Color.Unspecified)
                                             val mutable = activeNoteBlocks.toMutableList()
                                             mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
                                             activeNoteBlocks = mutable
@@ -1147,7 +1184,7 @@ fun NotesEditor(
                                         val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                         if (targetBlock is NoteBlockItem.TextBlock) {
                                             val currentTfv = targetBlock.textFieldValue
-                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.COLOR, newColor)
+                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.COLOR, newColor)
                                             val mutable = activeNoteBlocks.toMutableList()
                                             mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
                                             activeNoteBlocks = mutable
@@ -1172,7 +1209,7 @@ fun NotesEditor(
                                     val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                     if (targetBlock is NoteBlockItem.TextBlock) {
                                         val currentTfv = targetBlock.textFieldValue
-                                        val newTfv = applyStructureToTextBlock(currentTfv, selectedType, lastSelectedRange.start, lastSelectedRange.end)
+                                        val newTfv = applyStructureToTextBlock(currentTfv, selectedType, currentTfv.selection.start, currentTfv.selection.end)
                                         val mutable = activeNoteBlocks.toMutableList()
                                         mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = newTfv)
                                         activeNoteBlocks = mutable
@@ -1193,7 +1230,7 @@ fun NotesEditor(
                                     val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                     if (targetBlock is NoteBlockItem.TextBlock) {
                                         val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.SIZE, sizeOffset = newOffset)
+                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.SIZE, sizeOffset = newOffset)
                                         val mutable = activeNoteBlocks.toMutableList()
                                         mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
                                         activeNoteBlocks = mutable
@@ -1215,7 +1252,7 @@ fun NotesEditor(
                                         val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                         if (targetBlock is NoteBlockItem.TextBlock) {
                                             val currentTfv = targetBlock.textFieldValue
-                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.FONT, fontFamilyValue = fontFamily)
+                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.FONT, fontFamilyValue = fontFamily)
                                             val mutable = activeNoteBlocks.toMutableList()
                                             mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
                                             activeNoteBlocks = mutable
@@ -1277,7 +1314,7 @@ fun NotesEditor(
                                         val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                         if (targetBlock is NoteBlockItem.TextBlock) {
                                             val currentTfv = targetBlock.textFieldValue
-                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.COLOR, colorToApply)
+                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.COLOR, colorToApply)
                                             val mutable = activeNoteBlocks.toMutableList()
                                             mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
                                             activeNoteBlocks = mutable
@@ -1302,7 +1339,7 @@ fun NotesEditor(
                                     val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                     if (targetBlock is NoteBlockItem.TextBlock) {
                                         val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.ITALIC)
+                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.ITALIC)
                                         val mutable = activeNoteBlocks.toMutableList()
                                         mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
                                         activeNoteBlocks = mutable
@@ -1323,7 +1360,7 @@ fun NotesEditor(
                                     val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                     if (targetBlock is NoteBlockItem.TextBlock) {
                                         val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.BOLD)
+                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.BOLD)
                                         val mutable = activeNoteBlocks.toMutableList()
                                         mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
                                         activeNoteBlocks = mutable
@@ -1344,7 +1381,7 @@ fun NotesEditor(
                                     val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                     if (targetBlock is NoteBlockItem.TextBlock) {
                                         val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.UNDERLINE)
+                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.UNDERLINE)
                                         val mutable = activeNoteBlocks.toMutableList()
                                         mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
                                         activeNoteBlocks = mutable
@@ -1369,7 +1406,7 @@ fun NotesEditor(
                                             val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                             if (targetBlock is NoteBlockItem.TextBlock) {
                                                 val currentTfv = targetBlock.textFieldValue
-                                                val newTfv = applyStructureToTextBlock(currentTfv, activeStructureType, lastSelectedRange.start, lastSelectedRange.end)
+                                                val newTfv = applyStructureToTextBlock(currentTfv, activeStructureType, currentTfv.selection.start, currentTfv.selection.end)
                                                 val mutable = activeNoteBlocks.toMutableList()
                                                 mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = newTfv)
                                                 activeNoteBlocks = mutable
@@ -1469,7 +1506,7 @@ fun NotesEditor(
                                     val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
                                     if (targetBlock is NoteBlockItem.TextBlock) {
                                         val currentTfv = targetBlock.textFieldValue
-                                        val cleanedAnnotated = applyStyleToNotesString(currentTfv.annotatedString, lastSelectedRange.start, lastSelectedRange.end, FormatType.CLEAR)
+                                        val cleanedAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.CLEAR)
                                         val mutable = activeNoteBlocks.toMutableList()
                                         mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = cleanedAnnotated))
                                         activeNoteBlocks = mutable
@@ -1532,20 +1569,7 @@ fun NotesEditor(
                                     RichAndroidTextField(
                                         textFieldValue = block.textFieldValue,
                                         onValueChange = { newTfv ->
-                                            val updatedTfv = preserveSpansOnTextChange(block.textFieldValue.annotatedString, newTfv)
-                                            val structuredValue = handleEnterAndAutoStructure(block.textFieldValue, updatedTfv)
-                                            val renumberedText = renumberLinesIfNeeded(structuredValue.text)
-                                            val finalTfv = if (renumberedText != structuredValue.text) {
-                                                structuredValue.copy(
-                                                    annotatedString = formatCheckboxesInAnnotatedString(
-                                                        AnnotatedString(text = renumberedText, spanStyles = structuredValue.annotatedString.spanStyles)
-                                                    )
-                                                )
-                                            } else {
-                                                structuredValue.copy(
-                                                    annotatedString = formatCheckboxesInAnnotatedString(structuredValue.annotatedString)
-                                                )
-                                            }
+                                            val finalTfv = processTextChange(block.textFieldValue, newTfv)
                                             val mutable = activeNoteBlocks.toMutableList()
                                             mutable[idx] = block.copy(textFieldValue = finalTfv)
                                             activeNoteBlocks = mutable
@@ -1553,9 +1577,13 @@ fun NotesEditor(
                                         onSelectionChanged = { range ->
                                             lastSelectedRange = range
                                         },
+                                        onFocused = {
+                                            focusedBlockIndex = idx
+                                            lastSelectedRange = block.textFieldValue.selection
+                                        },
                                         readOnly = !isEditingMode,
                                         onImageReceived = { uri ->
-                                            val path = copyUriToInternalStorage(context, uri)
+                                            val path = copyUriToInternalStorage(context, uri, isClipboard = true)
                                             if (path != null) {
                                                 val mutable = activeNoteBlocks.toMutableList()
                                                 mutable.add(idx + 1, NoteBlockItem.ImageBlock(path = path))
@@ -1570,24 +1598,14 @@ fun NotesEditor(
                                         },
                                         onToggleCheckboxAtLine = { lineIdx ->
                                             pushUndoState()
-                                            val text = block.textFieldValue.text
-                                            val lines = text.split("\n").toMutableList()
-                                            if (lineIdx in lines.indices) {
-                                                val line = lines[lineIdx]
-                                                if (line.startsWith("☐")) {
-                                                    lines[lineIdx] = line.replaceFirst("☐", "☑")
-                                                } else if (line.startsWith("☑")) {
-                                                    lines[lineIdx] = line.replaceFirst("☑", "☐")
-                                                }
-                                                val newText = lines.joinToString("\n")
-                                                val newTfv = block.textFieldValue.copy(text = newText)
+                                            val newTfv = toggleCheckboxAtLine(block.textFieldValue, lineIdx)
+                                            if (newTfv !== block.textFieldValue) {
                                                 val mutable = activeNoteBlocks.toMutableList()
                                                 mutable[idx] = block.copy(textFieldValue = newTfv)
                                                 activeNoteBlocks = mutable
                                                 val finalContent = buildContentFromBlocks(activeNoteBlocks)
                                                 if (noteItem != null) {
-                                                    val updated = noteItem.copy(content = finalContent)
-                                                    ClipboardHistoryManager.updateItem(context, updated)
+                                                    ClipboardHistoryManager.updateItem(context, noteItem.copy(content = finalContent))
                                                 }
                                             }
                                         },
@@ -1904,6 +1922,99 @@ fun NotesEditor(
             initialIndex = fullScreenViewerIndex,
             onDismiss = { fullScreenViewerIndex = -1 }
         )
+    }
+
+    if (showConvertDialog) {
+        ConvertClipboardNoteDialog(
+            onDismiss = { showConvertDialog = false },
+            onConfirm = { rememberChoice, convert ->
+                showConvertDialog = false
+                if (rememberChoice) {
+                    ClipboardConvertPreferences.setPreference(context, dontAsk = true, convert = convert)
+                }
+                performFinalSave(convertIsNote = convert, onComplete = {
+                    pendingExitAction?.invoke()
+                    pendingExitAction = null
+                })
+            }
+        )
+    }
+}
+
+@Composable
+fun ConvertClipboardNoteDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (rememberChoice: Boolean, convert: Boolean) -> Unit
+) {
+    var dontAskAgain by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(28.dp), color = Color(0xFF1A1A1A)) {
+            Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = Icons.Default.SwapHoriz,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(48.dp)
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "Перевод в заметки",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Сохранить и перевести текст из буфера обмена в заметки (влияет лишь на фильтры)",
+                    color = Color.Gray,
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(24.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { dontAskAgain = !dontAskAgain },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Checkbox(
+                        checked = dontAskAgain,
+                        onCheckedChange = { dontAskAgain = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = Color.White,
+                            uncheckedColor = Color.Gray,
+                            checkmarkColor = Color.Black
+                        )
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Запомнить выбор и больше не спрашивать",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
+                Spacer(Modifier.height(24.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = { onConfirm(dontAskAgain, false) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray, contentColor = Color.White)
+                    ) {
+                        Text("Оставить")
+                    }
+                    Button(
+                        onClick = { onConfirm(dontAskAgain, true) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                    ) {
+                        Text("Перевести", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -89,7 +89,9 @@ fun StripeMacroItem(
     val isActive = radialMenuState != null && radialMenuState.sourceId == macro.id
 
     val useDark = com.HojuNK.essent_all.LocalUseDark.current
-    val itemBg = if (macro.isEnabled) (if (useDark) Color(0xFF2B2B2B) else Color(0xFFF0F0F0)) else (if (useDark) Color(0xFF101010) else Color(0xFFE4E4E4))
+    val hotbarBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val disabledBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFDCDCDC)
+    val itemBg = if (macro.isEnabled) hotbarBg else disabledBg
     val textColor = if (macro.isEnabled) (if (useDark) Color.White else Color.Black) else (if (useDark) Color.Gray else Color(0xFF777777))
     val mutedColor = if (useDark) Color.Gray else Color(0xFF666666)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.15f) else Color.LightGray
@@ -304,7 +306,9 @@ fun RectangleMacroItem(
     val isActive = radialMenuState != null && radialMenuState.sourceId == macro.id
 
     val useDark = com.HojuNK.essent_all.LocalUseDark.current
-    val itemBg = if (macro.isEnabled) (if (useDark) Color(0xFF2B2B2B) else Color(0xFFF0F0F0)) else (if (useDark) Color(0xFF101010) else Color(0xFFE4E4E4))
+    val hotbarBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val disabledBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFDCDCDC)
+    val itemBg = if (macro.isEnabled) hotbarBg else disabledBg
     val textColor = if (macro.isEnabled) (if (useDark) Color.White else Color.Black) else (if (useDark) Color.Gray else Color(0xFF777777))
     val mutedColor = if (useDark) Color.Gray else Color(0xFF666666)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.15f) else Color.LightGray

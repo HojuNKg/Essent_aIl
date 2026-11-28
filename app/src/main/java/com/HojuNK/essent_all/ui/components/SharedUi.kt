@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.material.icons.filled.Delete
@@ -752,12 +753,15 @@ fun OrientationRotatable(
     }
 }
 
-fun copyUriToInternalStorage(context: android.content.Context, uri: android.net.Uri): String? {
+fun copyUriToInternalStorage(context: android.content.Context, uri: android.net.Uri, isClipboard: Boolean = false): String? {
     return try {
         val inputStream = context.contentResolver.openInputStream(uri) ?: return null
         val imagesDir = java.io.File(context.filesDir, "note_images")
         if (!imagesDir.exists()) imagesDir.mkdirs()
-        val imageFile = java.io.File(imagesDir, "img_${java.util.UUID.randomUUID()}.png")
+        val uriStr = uri.toString().lowercase()
+        val isClipUri = isClipboard || uriStr.contains("gboard") || uriStr.contains("keyboard") || uriStr.contains("clip") || uriStr.contains("inputmethod")
+        val prefix = if (isClipUri) "clip_gboard_" else "gallery_img_"
+        val imageFile = java.io.File(imagesDir, "${prefix}${java.util.UUID.randomUUID()}.png")
         java.io.FileOutputStream(imageFile).use { out ->
             inputStream.copyTo(out)
         }
@@ -1242,7 +1246,8 @@ fun RichAndroidTextField(
     readOnly: Boolean = false,
     onClick: (() -> Unit)? = null,
     onToggleCheckboxAtLine: ((Int) -> Unit)? = null,
-    onSelectionChanged: ((TextRange) -> Unit)? = null
+    onSelectionChanged: ((TextRange) -> Unit)? = null,
+    onFocused: () -> Unit = {}
 ) {
     Surface(
         shape = RoundedCornerShape(24.dp),
@@ -1288,7 +1293,9 @@ fun RichAndroidTextField(
                         }
                 ) {
                     AndroidView(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { if (it.isFocused) onFocused() },
                         factory = { ctx ->
                             RichEditText(ctx).apply {
                                 val spannable = annotatedStringToSpannable(textFieldValue.annotatedString, ctx)

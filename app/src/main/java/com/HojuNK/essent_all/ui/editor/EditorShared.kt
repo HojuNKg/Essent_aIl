@@ -1,6 +1,7 @@
 package com.HojuNK.essent_all.ui.editor
 
 import com.HojuNK.essent_all.*
+import com.HojuNK.essent_all.R
 import com.HojuNK.essent_all.ui.components.*
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -263,6 +264,316 @@ fun LazyItemScope.ActionRow(
         }
     }
 }
+
+fun getConditionDisplayLabel(ctx: android.content.Context, condition: EventCondition, apps: List<AppInfo>): String {
+    return when (condition.type) {
+        ConditionType.ALWAYS -> ctx.getString(R.string.always)
+        ConditionType.APP -> {
+            val pkgs = condition.value.split(",").filter { it.isNotEmpty() }
+            if (pkgs.isEmpty()) "Любые приложения"
+            else pkgs.mapNotNull { p -> apps.find { it.pkg == p }?.label }.joinToString(", ")
+        }
+        ConditionType.TIME -> "${ctx.getString(R.string.time_label)}: ${condition.value}"
+        ConditionType.ROTATION -> {
+            val rotLabel = when(condition.value) {
+                "PORTRAIT" -> ctx.getString(R.string.rotation_portrait)
+                "FACE_UP" -> ctx.getString(R.string.rotation_face_up)
+                "FACE_DOWN" -> ctx.getString(R.string.rotation_face_down)
+                "LANDSCAPE_LEFT" -> ctx.getString(R.string.rotation_landscape_left)
+                "LANDSCAPE_RIGHT" -> ctx.getString(R.string.rotation_landscape_right)
+                else -> condition.value
+            }
+            ctx.getString(R.string.orientation_label, rotLabel)
+        }
+        ConditionType.LIGHT -> {
+            if (condition.value.contains("-")) {
+                val parts = condition.value.split("-")
+                ctx.getString(R.string.light_range_label, parts[0].toInt(), parts[1].toInt())
+            } else "${ctx.getString(R.string.light_label)}: ${condition.value}"
+        }
+        ConditionType.BRIGHTNESS -> {
+            val parts = condition.value.split("-")
+            "${ctx.getString(R.string.brightness_label)}: ${ctx.getString(R.string.range_percent_label, parts.getOrNull(0)?.toInt() ?: 0, parts.getOrNull(1)?.toInt() ?: 100)}"
+        }
+        ConditionType.BATTERY -> {
+            val parts = condition.value.split("-")
+            "${ctx.getString(R.string.battery_label)}: ${ctx.getString(R.string.range_percent_label, parts.getOrNull(0)?.toInt() ?: 0, parts.getOrNull(1)?.toInt() ?: 100)}"
+        }
+        ConditionType.WIFI -> "${ctx.getString(R.string.wifi_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.BLUETOOTH -> "${ctx.getString(R.string.bt_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.LOCATION -> "${ctx.getString(R.string.location_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.MOBILE_DATA -> "${ctx.getString(R.string.mobile_data_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.CHARGING -> "${ctx.getString(R.string.charging_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_connected) else ctx.getString(R.string.state_none)}"
+        ConditionType.SCREEN_LOCK -> "${ctx.getString(R.string.screen_lock_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_locked) else ctx.getString(R.string.state_unlocked)}"
+        ConditionType.AIRPLANE_MODE -> "${ctx.getString(R.string.airplane_mode_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.NFC -> "${ctx.getString(R.string.nfc_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.AUTO_ROTATE -> "${ctx.getString(R.string.auto_rotate_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.HEADPHONES -> "${ctx.getString(R.string.headphones_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_present) else ctx.getString(R.string.state_none)}"
+        ConditionType.DND -> "${ctx.getString(R.string.dnd_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.MOTION -> "${ctx.getString(R.string.motion_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_moving) else ctx.getString(R.string.state_still)}"
+        ConditionType.DARK_MODE -> "${ctx.getString(R.string.dark_mode_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.SILENT_MODE -> "${ctx.getString(R.string.silent_mode_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.VIBRATE_MODE -> "${ctx.getString(R.string.vibrate_mode_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_on_short) else ctx.getString(R.string.state_off_short)}"
+        ConditionType.HOTSPOT -> "${ctx.getString(R.string.hotspot_label)}: ${if (condition.value == "ON") ctx.getString(R.string.state_active) else ctx.getString(R.string.state_none)}"
+    }
+}
+
+@Composable
+fun getConditionContent(
+    condition: EventCondition,
+    onUpdateCondition: (EventCondition) -> Unit
+): @Composable (() -> Unit)? {
+    return when (condition.type) {
+        ConditionType.WIFI, ConditionType.BLUETOOTH, ConditionType.LOCATION,
+        ConditionType.MOBILE_DATA, ConditionType.AIRPLANE_MODE, ConditionType.NFC,
+        ConditionType.AUTO_ROTATE, ConditionType.DND, ConditionType.DARK_MODE,
+        ConditionType.SILENT_MODE, ConditionType.VIBRATE_MODE, ConditionType.HOTSPOT -> {
+            {
+                SettingPillRow(
+                    options = listOf("ON" to "Вкл", "OFF" to "Выкл"),
+                    selectedVal = condition.value.ifEmpty { "ON" },
+                    onSelect = { value ->
+                        onUpdateCondition(condition.copy(value = value))
+                    }
+                )
+            }
+        }
+        ConditionType.CHARGING -> {
+            {
+                SettingPillRow(
+                    options = listOf("ON" to "Подключена", "OFF" to "Нет"),
+                    selectedVal = condition.value.ifEmpty { "ON" },
+                    onSelect = { value ->
+                        onUpdateCondition(condition.copy(value = value))
+                    }
+                )
+            }
+        }
+        ConditionType.SCREEN_LOCK -> {
+            {
+                SettingPillRow(
+                    options = listOf("ON" to "Заблокирован", "OFF" to "Разблокирован"),
+                    selectedVal = condition.value.ifEmpty { "ON" },
+                    onSelect = { value ->
+                        onUpdateCondition(condition.copy(value = value))
+                    }
+                )
+            }
+        }
+        ConditionType.HEADPHONES -> {
+            {
+                SettingPillRow(
+                    options = listOf("ON" to "Подключены", "OFF" to "Нет"),
+                    selectedVal = condition.value.ifEmpty { "ON" },
+                    onSelect = { value ->
+                        onUpdateCondition(condition.copy(value = value))
+                    }
+                )
+            }
+        }
+        ConditionType.MOTION -> {
+            {
+                SettingPillRow(
+                    options = listOf("ON" to "Движение", "OFF" to "Покой"),
+                    selectedVal = condition.value.ifEmpty { "ON" },
+                    onSelect = { value ->
+                        onUpdateCondition(condition.copy(value = value))
+                    }
+                )
+            }
+        }
+        ConditionType.ROTATION -> {
+            {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingPillRow(
+                        options = listOf("PORTRAIT" to "Портрет", "FACE_UP" to "Вверх", "FACE_DOWN" to "Вниз"),
+                        selectedVal = condition.value.ifEmpty { "PORTRAIT" },
+                        onSelect = { value ->
+                            onUpdateCondition(condition.copy(value = value))
+                        }
+                    )
+                    SettingPillRow(
+                        options = listOf("LANDSCAPE_LEFT" to "Альбом(лев)", "LANDSCAPE_RIGHT" to "Альбом(прав)"),
+                        selectedVal = condition.value.ifEmpty { "PORTRAIT" },
+                        onSelect = { value ->
+                            onUpdateCondition(condition.copy(value = value))
+                        }
+                    )
+                }
+            }
+        }
+        ConditionType.LIGHT, ConditionType.BRIGHTNESS, ConditionType.BATTERY -> {
+            {
+                val initialParts = condition.value.split("-")
+                val p1 = initialParts.getOrNull(0)?.toFloatOrNull() ?: 0f
+                val p2 = initialParts.getOrNull(1)?.toFloatOrNull() ?: 100f
+                var range by remember(condition.value) { mutableStateOf(p1.coerceIn(0f, 100f)..p2.coerceIn(0f, 100f).coerceAtLeast(p1)) }
+
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("${range.start.toInt()}% - ${range.endInclusive.toInt()}%", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(4.dp))
+                    RangeSlider(
+                        value = range,
+                        onValueChange = { range = it },
+                        onValueChangeFinished = {
+                            onUpdateCondition(condition.copy(value = "${range.start.toInt()}-${range.endInclusive.toInt()}"))
+                        },
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.Gray.copy(alpha = 0.3f)
+                        )
+                    )
+                }
+            }
+        }
+        else -> null
+    }
+}
+
+@Composable
+fun LazyItemScope.ConditionRow(
+    condition: EventCondition,
+    index: Int,
+    apps: List<AppInfo>,
+    isExclusion: Boolean = false,
+    isDragged: Boolean,
+    onDragStart: () -> Unit,
+    onDragEnd: () -> Unit,
+    onEdit: () -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onDelete: () -> Unit,
+    onUpdateCondition: ((EventCondition) -> Unit)? = null
+) {
+    val scale by animateFloatAsState(if (isDragged) 1.05f else 1f)
+    val density = LocalDensity.current
+    val ctx = LocalContext.current
+
+    val currentIndex by rememberUpdatedState(index)
+    val currentOnMove by rememberUpdatedState(onMove)
+
+    var dragOffset by remember { mutableStateOf(0f) }
+    var expanded by remember { mutableStateOf(false) }
+
+    val conditionContent = getConditionContent(condition) { newCond ->
+        onUpdateCondition?.invoke(newCond)
+    }
+    val hasInlineSettings = conditionContent != null
+
+    val spacing = 12.dp
+    val fullStepPx = with(density) { (110.dp + spacing).toPx() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(if (isDragged) 1f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationY = if (isDragged) dragOffset else 0f
+            }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (expanded) Modifier.wrapContentHeight() else Modifier.height(110.dp))
+                .animateItem(placementSpec = if (isDragged) null else spring(stiffness = Spring.StiffnessMediumLow))
+                .background(Color.Black, RoundedCornerShape(24.dp))
+                .border(2.dp, Color.Gray.copy(alpha = 0.3f), RoundedCornerShape(24.dp))
+                .padding(6.dp)
+                .pointerInput(condition) {
+                    if (!expanded) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { dragOffset = 0f; onDragStart() },
+                            onDragEnd = { dragOffset = 0f; onDragEnd() },
+                            onDragCancel = { dragOffset = 0f; onDragEnd() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffset += dragAmount.y
+                                val moveBy = (dragOffset / fullStepPx).roundToInt()
+                                if (moveBy != 0) {
+                                    val targetIndex = currentIndex + moveBy
+                                    if (targetIndex != currentIndex) {
+                                        currentOnMove(currentIndex, targetIndex)
+                                        dragOffset -= moveBy * fullStepPx
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val typeIcon = when(condition.type) {
+                    ConditionType.APP -> Icons.Default.Apps
+                    ConditionType.TIME -> Icons.Default.Schedule
+                    ConditionType.BATTERY -> Icons.Default.BatteryChargingFull
+                    ConditionType.LIGHT -> Icons.Default.LightMode
+                    else -> Icons.Default.Tune
+                }
+                Icon(typeIcon, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(12.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (isExclusion) "Исключение ${index + 1}" else "Условие ${index + 1}", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.weight(1f))
+                Icon(
+                    Icons.Default.Close, null, tint = Color.White,
+                    modifier = Modifier.size(16.dp).clickable { onDelete() }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (expanded) Modifier.wrapContentHeight() else Modifier.weight(1f))
+                    .background(Color(0xFF1A1A1A), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (condition.type == ConditionType.APP) Modifier.clickable { onEdit() } else Modifier),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val label = getConditionDisplayLabel(ctx, condition, apps)
+                        Text(
+                            label,
+                            color = Color.White, style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (condition.type == ConditionType.APP) Modifier.clickable { onEdit() } else Modifier)
+                        )
+                        if (hasInlineSettings) {
+                            Spacer(Modifier.width(8.dp))
+                            IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(28.dp)) {
+                                Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, tint = Color.Gray)
+                            }
+                        }
+                    }
+
+                    if (expanded && conditionContent != null) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = Color.Gray.copy(alpha = 0.3f))
+                        Spacer(Modifier.height(8.dp))
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            conditionContent()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 @Composable
 fun GestureMarker(

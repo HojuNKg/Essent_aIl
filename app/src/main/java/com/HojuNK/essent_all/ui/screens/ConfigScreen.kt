@@ -76,7 +76,7 @@ fun ConfigScreen(
     onOpenBlockDetail: (String, List<TapSlot>) -> Unit,
     onBack: (() -> Unit)? = null
 ) {
-    BackHandler(enabled = true) {
+    BackHandler(enabled = onBack != null) {
         onBack?.invoke()
     }
 
@@ -88,8 +88,8 @@ fun ConfigScreen(
     val topBarBg = if (useDark) Color.Black else Color.White
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+    val cardBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF2F2F2)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
 
     val radialMenuState = LocalRadialMenuState.current
@@ -247,9 +247,6 @@ fun ConfigScreen(
             item {
                 HorizontalDivider()
             }
-            item {
-                Text(stringResource(R.string.assign_action_hint), style = MaterialTheme.typography.bodyMedium)
-            }
 
             // Block 1: Essential Key
             item {
@@ -267,16 +264,16 @@ fun ConfigScreen(
                 )
             }
 
-            // Block 2: Power Button
+            // Block 2: Power Button, Corner Gesture & Headset
             item {
                 ActionBlockCard(
                     title = powerTitle,
-                    slots = listOf(TapSlot.POWER_LONG),
+                    slots = listOf(TapSlot.POWER_LONG, TapSlot.CORNER_GESTURE, TapSlot.HEADSET_ASSIST),
                     keyMap = keyMap,
                     apps = apps,
                     ctx = ctx,
                     scope = scope,
-                    onClick = { onOpenBlockDetail(powerTitle, listOf(TapSlot.POWER_LONG)) },
+                    onClick = { onOpenBlockDetail(powerTitle, listOf(TapSlot.POWER_LONG, TapSlot.CORNER_GESTURE, TapSlot.HEADSET_ASSIST)) },
                     onPick = { picker = it },
                     onAppPick = { showFullAppPickerForSlot = it },
                     onPowerCheck = { showAssistantPermissionDialog = true }
@@ -459,8 +456,8 @@ private fun FavoritesActionSettings(
     val useDark = com.HojuNK.essent_all.LocalUseDark.current
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+    val cardBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
+    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF2F2F2)
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
 
     Surface(tonalElevation = 1.dp, shape = RoundedCornerShape(12.dp), modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 8.dp)) {
@@ -734,8 +731,7 @@ fun ActionBlockCard(
         AppTheme.LIGHT -> false
         AppTheme.DARK -> true
     }
-    val cardBg = if (useDark) Color.Black else Color.White
-    val innerCardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
+    val pressPanelBg = if (useDark) Color(0xFF2B2B2B) else Color(0xFFE5E5E5)
     val textColor = if (useDark) Color.White else Color.Black
     val mutedColor = if (useDark) Color.Gray else Color.DarkGray
     val borderColor = if (useDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray
@@ -744,7 +740,6 @@ fun ActionBlockCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .background(cardBg, RoundedCornerShape(24.dp))
             .border(2.dp, borderColor, RoundedCornerShape(24.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -774,7 +769,7 @@ fun ActionBlockCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(innerCardBg, RoundedCornerShape(18.dp))
+                .background(pressPanelBg, RoundedCornerShape(18.dp))
         ) {
             slots.forEachIndexed { index, slot ->
                 SlotRowComposable(
