@@ -2,11 +2,12 @@ package com.HojuNK.essent_all.util
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import com.HojuNK.essent_all.Config
 import com.HojuNK.essent_all.Macro
-import com.nothing.ketchum.Common
 import com.nothing.ketchum.Glyph
 import com.nothing.ketchum.GlyphException
 import com.nothing.ketchum.GlyphManager
@@ -21,6 +22,7 @@ object GlyphController {
     
     private var glyphManager: GlyphManager? = null
     private var glyphOn = false
+    private var isBound = false
     private var glyphRunnerJob: Job? = null
     
     private val controllerScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -28,56 +30,101 @@ object GlyphController {
     private val _glyphActive = MutableStateFlow(false)
     val glyphActive: StateFlow<Boolean> = _glyphActive.asStateFlow()
 
+    fun isGlyphSupported(context: Context): Boolean {
+        val isNothingPhone = Build.MANUFACTURER.equals("Nothing", ignoreCase = true) ||
+                Build.BRAND.equals("Nothing", ignoreCase = true) ||
+                Build.MODEL.contains("Nothing", ignoreCase = true) ||
+                Build.MODEL.contains("A063", ignoreCase = true) ||
+                Build.MODEL.contains("AIN065", ignoreCase = true) ||
+                Build.MODEL.contains("A142", ignoreCase = true) ||
+                Build.MODEL.contains("A059", ignoreCase = true)
+        if (!isNothingPhone) return false
+
+        return try {
+            val glyphState = Settings.Global.getInt(context.contentResolver, "glyph_enable", 1)
+            glyphState != 0
+        } catch (e: Exception) {
+            true
+        }
+    }
+
     @Synchronized
     fun init(context: Context) {
         if (glyphManager != null) return
         
-        Log.d(TAG, "Initializing Nothing SDK...")
-        glyphManager = GlyphManager.getInstance(context.applicationContext)
-        glyphManager?.init(object : GlyphManager.Callback {
-            override fun onServiceConnected(componentName: ComponentName) {
-                Log.i(TAG, "GlyphManager service connected!")
-                var success = false
-                try {
-                    success = glyphManager?.register() == true
-                    Log.i(TAG, "Parameterless register() result: $success")
-                } catch (e: Exception) {
-                    Log.d(TAG, "Parameterless register exception: ${e.message}")
-                }
+        if (!isGlyphSupported(context)) {
+            Log.w(TAG, "Glyph Interface is not supported or disabled in system settings")
+            return
+        }
 
-                if (!success) {
-                    val devices = listOf(
-                        Glyph.DEVICE_25111,
-                        Glyph.DEVICE_25111p,
-                        Glyph.DEVICE_25131,
-                        Glyph.DEVICE_24111,
-                        Glyph.DEVICE_23111,
-                        Glyph.DEVICE_22111,
-                        Glyph.DEVICE_20111
-                    )
-                    for (dev in devices) {
-                        try {
-                            if (glyphManager?.register(dev) == true) {
-                                Log.i(TAG, "Registered glyph device via fallback: $dev")
-                                success = true
-                                break
+        Log.d(TAG, "Initializing Nothing Ketchum SDK...")
+        try {
+            glyphManager = GlyphManager.getInstance(context.applicationContext)
+            glyphManager?.init(object : GlyphManager.Callback {
+                override fun onServiceConnected(componentName: ComponentName) {
+                    Log.i(TAG, "GlyphManager service connected!")
+                    isBound = true
+                    var success = false
+                    try {
+                        success = glyphManager?.register() == true
+                        Log.i(TAG, "Parameterless register() result: $success")
+                    } catch (e: Exception) {
+                        Log.d(TAG, "Parameterless register exception: ${e.message}")
+                    }
+
+                    if (!success) {
+                        val devices = listOfNotNull(
+                            "25131", // Phone (3a) / Phone (3a) Lite
+                            "25111",
+                            "25111p",
+                            "23111", // Phone (2a)
+                            "23113", // Phone (2a) Plus
+                            "24111", // Phone (3)
+                            "22111", // Phone (2)
+                            "20111", // Phone (1)
+                            Glyph.DEVICE_25131,
+                            Glyph.DEVICE_25111,
+                            Glyph.DEVICE_25111p,
+                            Glyph.DEVICE_24111,
+                            Glyph.DEVICE_23111,
+                            Glyph.DEVICE_22111,
+                            Glyph.DEVICE_20111
+                        ).distinct()
+
+                        for (dev in devices) {
+                            try {
+                                if (glyphManager?.register(dev) == true) {
+                                    Log.i(TAG, "Registered glyph device via fallback: $dev")
+                                    success = true
+                                    break
+                                }
+                            } catch (e: Exception) {
+                                Log.d(TAG, "Fallback register failed for $dev: ${e.message}")
                             }
-                        } catch (e: Exception) {}
+                        }
+                    }
+
+                    if (success) {
+                        try {
+                            glyphManager?.openSession()
+                            Log.i(TAG, "Glyph session opened successfully")
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Glyph session error: ${e.message}")
+                        }
+                    } else {
+                        Log.e(TAG, "Failed to register Glyph device with Nothing SDK")
                     }
                 }
 
-                try {
-                    glyphManager?.openSession()
-                    Log.i(TAG, "Glyph session opened successfully")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Glyph session error: ${e.message}")
+                override fun onServiceDisconnected(componentName: ComponentName) {
+                    Log.w(TAG, "GlyphManager service disconnected")
+                    isBound = false
+                    try { glyphManager?.closeSession() } catch (e: Exception) {}
                 }
-            }
-            override fun onServiceDisconnected(componentName: ComponentName) {
-                Log.w(TAG, "GlyphManager service disconnected")
-                try { glyphManager?.closeSession() } catch (e: Exception) {}
-            }
-        })
+            })
+        } catch (e: Exception) {
+            Log.e(TAG, "Error initializing GlyphManager: ${e.message}", e)
+        }
     }
 
     private fun updateGlyphStatus(active: Boolean) {
@@ -85,18 +132,81 @@ object GlyphController {
         _glyphActive.value = active || glyphRunnerJob != null
     }
 
-    fun toggleGlyph() {
+    fun setGlyphTorchEnabled(context: Context, enabled: Boolean): Boolean {
+        val value = if (enabled) 1 else 0
+        return try {
+            Settings.Global.putInt(context.contentResolver, "glyph_torch_enable", value)
+            Settings.Global.putInt(context.contentResolver, "glyph_long_torch_enable", value)
+            true
+        } catch (e: SecurityException) {
+            Log.e(TAG, "SecurityException setting glyph torch: ${e.message}")
+            false
+        } catch (e: Exception) {
+            Log.e(TAG, "Error setting glyph torch: ${e.message}")
+            false
+        }
+    }
+
+    fun openNothingGlyphTimerDialog(context: Context) {
+        try {
+            val intent = Intent().apply {
+                component = ComponentName(
+                    "com.nothing.glyph",
+                    "com.nothing.glyph.feature.timer.dialog.GlyphTimerDialogActivity"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            try {
+                val fallbackIntent = Intent("com.nothing.settings.glyph.timer.activity").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallbackIntent)
+            } catch (fallbackEx: Exception) {
+                Log.e(TAG, "Error opening Glyph Timer activity: ${fallbackEx.message}")
+            }
+        }
+    }
+
+    fun toggleFlipToGlyph(context: Context, enable: Boolean) {
+        val value = if (enable) 1 else 0
+        try {
+            Settings.Global.putInt(context.contentResolver, "glyph_flip_enable", value)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error toggling flip to glyph: ${e.message}")
+        }
+    }
+
+    private fun getOrRestoreFrameBuilder(): com.nothing.ketchum.GlyphFrame.Builder? {
+        val gm = glyphManager ?: return null
+        var builder = try { gm.getGlyphFrameBuilder() } catch (e: Exception) { null }
+        if (builder == null) {
+            try {
+                gm.openSession()
+                builder = gm.getGlyphFrameBuilder()
+            } catch (e: Exception) {
+                Log.e(TAG, "getOrRestoreFrameBuilder failed to open session: ${e.message}")
+            }
+        }
+        return builder
+    }
+
+    fun toggleGlyph(context: Context? = null) {
+        if (context != null && glyphManager == null) {
+            init(context)
+        }
         stopGlyphRunner()
         val gm = glyphManager
-        if (gm == null) {
-            Log.e(TAG, "toggleGlyph: glyphManager is null")
+        if (gm == null || !isBound) {
+            Log.e(TAG, "toggleGlyph: glyphManager is null (gm=$gm) or service not bound (isBound=$isBound)")
             return
         }
         try {
             if (!glyphOn) {
-                val builder = gm.getGlyphFrameBuilder()
+                val builder = getOrRestoreFrameBuilder()
                 if (builder == null) {
-                    Log.e(TAG, "toggleGlyph: getGlyphFrameBuilder() returned null (session not ready?)")
+                    Log.e(TAG, "toggleGlyph: getGlyphFrameBuilder() returned null")
                     return
                 }
                 builder.buildChannelA().buildChannelB().buildChannelC()
@@ -113,15 +223,18 @@ object GlyphController {
         }
     }
 
-    fun turnOnGlyphs() {
+    fun turnOnGlyphs(context: Context? = null) {
+        if (context != null && glyphManager == null) {
+            init(context)
+        }
         stopGlyphRunner()
         val gm = glyphManager
-        if (gm == null) {
-            Log.e(TAG, "turnOnGlyphs: glyphManager is null")
+        if (gm == null || !isBound) {
+            Log.e(TAG, "turnOnGlyphs: glyphManager is null or service not bound")
             return
         }
         try {
-            val builder = gm.getGlyphFrameBuilder()
+            val builder = getOrRestoreFrameBuilder()
             if (builder == null) {
                 Log.e(TAG, "turnOnGlyphs: getGlyphFrameBuilder() returned null")
                 return
@@ -151,7 +264,10 @@ object GlyphController {
         }
     }
 
-    fun playGlyphPattern(pattern: Macro) {
+    fun playGlyphPattern(pattern: Macro, context: Context? = null) {
+        if (context != null && glyphManager == null) {
+            init(context)
+        }
         stopGlyphRunner()
         glyphRunnerJob = controllerScope.launch {
             _glyphActive.value = true
@@ -190,7 +306,7 @@ object GlyphController {
                         for (idx in sequence) {
                             activeLeds[idx] = 100f
                             
-                            val builder = glyphManager?.getGlyphFrameBuilder() ?: break
+                            val builder = getOrRestoreFrameBuilder() ?: break
                             activeLeds.forEach { (id, intensity) ->
                                 builder.buildChannel(id).buildCycles(intensity.toInt())
                             }
@@ -219,7 +335,7 @@ object GlyphController {
                         val areasStr = parts.getOrNull(0) ?: "1"
                         val duration = parts.getOrNull(1)?.toLongOrNull() ?: 500L
                         
-                        val builder = glyphManager?.getGlyphFrameBuilder() ?: return@forEach
+                        val builder = getOrRestoreFrameBuilder() ?: return@forEach
                         val areas = areasStr.split(",").mapNotNull { it.toIntOrNull() }
                         
                         areas.forEach { area ->
@@ -246,7 +362,7 @@ object GlyphController {
                         
                         for (step in 0 until totalSteps) {
                             val progress = step * 0.05f * speed
-                            val builder = glyphManager?.getGlyphFrameBuilder() ?: break
+                            val builder = getOrRestoreFrameBuilder() ?: break
                             
                             var hasAny = false
                             GlyphLayout.leds.forEach { led ->
@@ -276,8 +392,7 @@ object GlyphController {
                         val data = action.removePrefix(Config.ACTION_GLYPH_DRAW_PREFIX)
                         val parts = data.split(":")
                         
-                        // New format: duration:fade:fadeSpeed:ids
-                        // Old format: ids
+                        // Format: duration:fade:fadeSpeed:ids or ids
                         val hasSettings = parts.size >= 4
                         
                         val duration = if (hasSettings) parts[0].toLongOrNull() ?: 1000L else 1000L
@@ -288,21 +403,19 @@ object GlyphController {
                         val ids = idsStr.split(",").filter { it.isNotEmpty() }.mapNotNull { it.toIntOrNull() }
                         
                         if (fade) {
-                            // Fade in (optional, but let's do fade out as requested)
-                            val builder = glyphManager?.getGlyphFrameBuilder() ?: return@forEach
+                            val builder = getOrRestoreFrameBuilder() ?: return@forEach
                             ids.forEach { builder.buildChannel(it) }
                             glyphManager?.toggle(builder.build())
                             delay(duration)
                             
-                            // Fade out
                             for (i in 100 downTo 0 step (5 * fadeSpeed).toInt().coerceAtLeast(1)) {
-                                val fadeBuilder = glyphManager?.getGlyphFrameBuilder() ?: break
+                                val fadeBuilder = getOrRestoreFrameBuilder() ?: break
                                 ids.forEach { fadeBuilder.buildChannel(it).buildCycles(i) }
                                 glyphManager?.toggle(fadeBuilder.build())
                                 delay(30)
                             }
                         } else {
-                            val builder = glyphManager?.getGlyphFrameBuilder() ?: return@forEach
+                            val builder = getOrRestoreFrameBuilder() ?: return@forEach
                             ids.forEach { builder.buildChannel(it) }
                             glyphManager?.toggle(builder.build())
                             delay(duration)
@@ -321,7 +434,10 @@ object GlyphController {
         }
     }
 
-    fun toggleGlyphRunner() {
+    fun toggleGlyphRunner(context: Context? = null) {
+        if (context != null && glyphManager == null) {
+            init(context)
+        }
         if (glyphRunnerJob != null) {
             stopGlyphRunner()
             updateGlyphStatus(false)
@@ -332,13 +448,13 @@ object GlyphController {
                 try {
                     while (isActive) {
                         for (i in 0..100 step 5) {
-                            val builder = glyphManager?.getGlyphFrameBuilder() ?: break
+                            val builder = getOrRestoreFrameBuilder() ?: break
                             builder.buildChannelC().buildCycles(i)
                             glyphManager?.toggle(builder.build())
                             delay(30)
                         }
                         for (i in 100 downTo 0 step 5) {
-                            val builder = glyphManager?.getGlyphFrameBuilder() ?: break
+                            val builder = getOrRestoreFrameBuilder() ?: break
                             builder.buildChannelC().buildCycles(i)
                             glyphManager?.toggle(builder.build())
                             delay(30)
@@ -367,9 +483,16 @@ object GlyphController {
     }
     
     fun uninit() {
-        controllerScope.cancel()
-        glyphManager?.closeSession()
-        glyphManager?.unInit()
+        stopGlyphRunner()
+        try {
+            if (isBound) {
+                glyphManager?.closeSession()
+                glyphManager?.unInit()
+                isBound = false
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error during uninit: ${e.message}")
+        }
         glyphManager = null
     }
 }

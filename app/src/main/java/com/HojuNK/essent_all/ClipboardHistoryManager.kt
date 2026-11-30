@@ -37,12 +37,27 @@ object ClipboardHistoryManager {
             val list = mutableListOf<ClipboardItem>()
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val savedId = obj.optString("id", "")
+                val contentVal = obj.opt("content")
+                val contentStr = when (contentVal) {
+                    is JSONObject -> contentVal.toString()
+                    is JSONArray -> contentVal.toString()
+                    is String -> contentVal
+                    else -> obj.optString("content", "")
+                }
+                val timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                val id = if (savedId.isNotBlank()) {
+                    savedId
+                } else {
+                    UUID.randomUUID().toString()
+                }
+
                 list.add(
                     ClipboardItem(
-                        id = obj.optString("id", UUID.randomUUID().toString()),
+                        id = id,
                         type = obj.optString("type", "text"),
-                        content = obj.optString("content", ""),
-                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                        content = contentStr,
+                        timestamp = timestamp,
                         isPinned = obj.optBoolean("isPinned", false),
                         isNote = obj.optBoolean("isNote", false),
                         isFixed = obj.optBoolean("isFixed", false)
@@ -59,10 +74,21 @@ object ClipboardHistoryManager {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val arr = JSONArray()
         for (item in list) {
+            val contentVal = try {
+                val trimmed = item.content.trim()
+                if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+                    JSONObject(trimmed)
+                } else {
+                    item.content
+                }
+            } catch (e: Exception) {
+                item.content
+            }
+
             val obj = JSONObject().apply {
                 put("id", item.id)
                 put("type", item.type)
-                put("content", item.content)
+                put("content", contentVal)
                 put("timestamp", item.timestamp)
                 put("isPinned", item.isPinned)
                 put("isNote", item.isNote)
@@ -70,7 +96,7 @@ object ClipboardHistoryManager {
             }
             arr.put(obj)
         }
-        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+        prefs.edit().putString(KEY_HISTORY, arr.toString()).commit()
         historyUpdatedFlow.tryEmit(Unit)
     }
 
@@ -168,13 +194,22 @@ object ClipboardHistoryManager {
     fun updateItem(context: Context, updatedItem: ClipboardItem) {
         val processedContent = processAndCopyImagesInternal(context, updatedItem.content)
         val current = getHistory(context).toMutableList()
-        val index = current.indexOfFirst { it.id == updatedItem.id }
+        var index = current.indexOfFirst { it.id == updatedItem.id }
+        if (index == -1) {
+            index = current.indexOfFirst { it.timestamp == updatedItem.timestamp }
+        }
         if (index != -1) {
             val originalTimestamp = current[index].timestamp
-            current[index] = updatedItem.copy(content = processedContent, timestamp = originalTimestamp)
+            val stableId = current[index].id
+            val updated = updatedItem.copy(id = stableId, content = processedContent, timestamp = originalTimestamp)
+            current.removeAll { it.id == stableId }
+            current.add(0, updated)
             saveHistory(context, current)
         } else {
-            addItem(context, processedContent, updatedItem.type, timestamp = updatedItem.timestamp)
+            current.removeAll { it.id == updatedItem.id }
+            val newItem = updatedItem.copy(content = processedContent)
+            current.add(0, newItem)
+            saveHistory(context, current)
         }
     }
 

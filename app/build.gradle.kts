@@ -13,8 +13,8 @@ android {
         applicationId = "com.HojuNK.essent_all"
         minSdk = 33
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.7"
+        versionCode = 15
+        versionName = "0.7.1"
     }
 
     buildTypes {

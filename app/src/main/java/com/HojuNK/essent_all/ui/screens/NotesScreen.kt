@@ -145,6 +145,9 @@ fun NotesScreen(
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val scope = rememberCoroutineScope()
 
+    var selectedDetailItem by remember { mutableStateOf<ClipboardItem?>(null) }
+    var isCreatingNewItem by remember { mutableStateOf(false) }
+
     var history by remember {
         mutableStateOf(
             try {
@@ -164,6 +167,10 @@ fun NotesScreen(
         }
         ClipboardHistoryManager.historyUpdatedFlow.collect {
             history = ClipboardHistoryManager.getHistory(context)
+            if (selectedDetailItem != null) {
+                val targetId = selectedDetailItem!!.id
+                selectedDetailItem = history.find { it.id == targetId } ?: selectedDetailItem
+            }
         }
     }
 
@@ -178,9 +185,6 @@ fun NotesScreen(
     var selectedFilters by remember { mutableStateOf(setOf<NoteFilter>()) }
     var searchQuery by remember { mutableStateOf("") }
     var showViewAndSortDialog by remember { mutableStateOf(false) }
-
-    var selectedDetailItem by remember { mutableStateOf<ClipboardItem?>(null) }
-    var isCreatingNewItem by remember { mutableStateOf(false) }
 
     var selectedItemIds by remember { mutableStateOf(setOf<String>()) }
     var expandedMenuId by remember { mutableStateOf<String?>(null) }
@@ -1125,11 +1129,16 @@ fun NotesScreen(
                     noteItem = selectedDetailItem,
                     isCreatingNew = isCreatingNewItem,
                     onBack = {
+                        history = ClipboardHistoryManager.getHistory(context)
                         selectedDetailItem = null
                         isCreatingNewItem = false
                     },
                     onNoteSaved = {
                         history = ClipboardHistoryManager.getHistory(context)
+                        if (selectedDetailItem != null) {
+                            val targetId = selectedDetailItem!!.id
+                            selectedDetailItem = history.find { it.id == targetId } ?: history.firstOrNull()
+                        }
                     },
                     onNoteSavedWithId = { newId ->
                         history = ClipboardHistoryManager.getHistory(context)
@@ -1226,6 +1235,15 @@ private fun NoteItemCard(
     var itemOffsetInRoot by remember { mutableStateOf(Offset.Zero) }
     var itemSize by remember { mutableStateOf(IntSize.Zero) }
 
+    val currentItem by rememberUpdatedState(item)
+    val currentOnDetailSelect by rememberUpdatedState(onDetailSelect)
+    val currentSelectedFilters by rememberUpdatedState(selectedFilters)
+    val currentCopyLabel by rememberUpdatedState(copyLabel)
+    val currentDeleteLabel by rememberUpdatedState(deleteLabel)
+    val currentIsCardLayout by rememberUpdatedState(isCardLayout)
+    val currentMaxLines by rememberUpdatedState(maxLines)
+    val currentOnHistoryUpdated by rememberUpdatedState(onHistoryUpdated)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1240,38 +1258,38 @@ private fun NoteItemCard(
                 if (localSelectionMode) {
                     Modifier.clickable { onSelectToggle() }
                 } else {
-                    Modifier.pointerInput(renderId) {
+                    Modifier.pointerInput(renderId, item, selectedFilters, copyLabel, deleteLabel, isCardLayout, maxLines, onHistoryUpdated) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val menuCenter = down.position + itemOffsetInRoot
                             val actions = listOf(
                                 RadialAction(
                                     icon = Icons.Default.ContentCopy,
-                                    label = copyLabel
+                                    label = currentCopyLabel
                                 ) {
-                                    ClipboardHistoryManager.copyToClipboard(context, item)
+                                    ClipboardHistoryManager.copyToClipboard(context, currentItem)
                                     Toast.makeText(context, R.string.copied_to_clipboard, Toast.LENGTH_SHORT).show()
                                 },
                                 RadialAction(
-                                    icon = if (item.isPinned) Icons.Filled.Star else Icons.Outlined.Star,
+                                    icon = if (currentItem.isPinned) Icons.Filled.Star else Icons.Outlined.Star,
                                     label = "Favorite"
                                 ) {
-                                    ClipboardHistoryManager.togglePin(context, item.id)
-                                    onHistoryUpdated()
+                                    ClipboardHistoryManager.togglePin(context, currentItem.id)
+                                    currentOnHistoryUpdated()
                                 },
                                 RadialAction(
-                                    icon = if (item.isFixed) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                    label = if (item.isFixed) "Открепить" else "Закрепить"
+                                    icon = if (currentItem.isFixed) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                    label = if (currentItem.isFixed) "Открепить" else "Закрепить"
                                 ) {
-                                    ClipboardHistoryManager.toggleFixed(context, item.id)
-                                    onHistoryUpdated()
+                                    ClipboardHistoryManager.toggleFixed(context, currentItem.id)
+                                    currentOnHistoryUpdated()
                                 },
                                 RadialAction(
                                     icon = Icons.Default.Delete,
-                                    label = deleteLabel
+                                    label = currentDeleteLabel
                                 ) {
-                                    ClipboardHistoryManager.removeItem(context, item.id)
-                                    onHistoryUpdated()
+                                    ClipboardHistoryManager.removeItem(context, currentItem.id)
+                                    currentOnHistoryUpdated()
                                 }
                             )
 
@@ -1293,14 +1311,14 @@ private fun NoteItemCard(
                                         sourceBounds = itemRect,
                                         sourceContent = {
                                             ClipboardCard(
-                                                item = item,
-                                                showStarIcon = !selectedFilters.contains(NoteFilter.FAVORITES),
-                                                showPinIcon = !selectedFilters.contains(NoteFilter.PINNED),
+                                                item = currentItem,
+                                                showStarIcon = !currentSelectedFilters.contains(NoteFilter.FAVORITES),
+                                                showPinIcon = !currentSelectedFilters.contains(NoteFilter.PINNED),
                                                 clickable = false,
                                                 isMenuExpanded = false,
                                                 isNoteStyle = true,
-                                                isCardLayout = isCardLayout,
-                                                maxLines = maxLines,
+                                                isCardLayout = currentIsCardLayout,
+                                                maxLines = currentMaxLines,
                                                 isSelectionMode = false,
                                                 isSelected = false,
                                                 onToggleMenu = {},
@@ -1343,14 +1361,14 @@ private fun NoteItemCard(
                                                         sourceBounds = itemRect,
                                                         sourceContent = {
                                                             ClipboardCard(
-                                                                item = item,
-                                                                showStarIcon = !selectedFilters.contains(NoteFilter.FAVORITES),
-                                                                showPinIcon = !selectedFilters.contains(NoteFilter.PINNED),
+                                                                item = currentItem,
+                                                                showStarIcon = !currentSelectedFilters.contains(NoteFilter.FAVORITES),
+                                                                showPinIcon = !currentSelectedFilters.contains(NoteFilter.PINNED),
                                                                 clickable = false,
                                                                 isMenuExpanded = false,
                                                                 isNoteStyle = true,
-                                                                isCardLayout = isCardLayout,
-                                                                maxLines = maxLines,
+                                                                isCardLayout = currentIsCardLayout,
+                                                                maxLines = currentMaxLines,
                                                                 isSelectionMode = false,
                                                                 isSelected = false,
                                                                 onToggleMenu = {},
@@ -1387,7 +1405,7 @@ private fun NoteItemCard(
                                         if (isReleased) {
                                             lpJob.cancel()
                                             if (!hasMovedPastSlop) {
-                                                onDetailSelect(item)
+                                                currentOnDetailSelect(currentItem)
                                             }
                                             break
                                         }

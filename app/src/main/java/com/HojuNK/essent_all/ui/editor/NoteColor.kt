@@ -42,3 +42,22 @@ private fun colorFromLong(value: Long): Color? {
     val color = Color(value.toULong())
     return if (color == Color.Unspecified) null else color
 }
+
+data class ColorPaletteItem(
+    val name: String,
+    val color: Color,
+    val isClear: Boolean = false
+)
+
+val defaultColorPalette = listOf(
+    ColorPaletteItem("Без цвета", Color.Unspecified, isClear = true),
+    ColorPaletteItem("Белый", Color.White),
+    ColorPaletteItem("Черный", Color.Black),
+    ColorPaletteItem("Красный", Color(0xFFFF3B30)),
+    ColorPaletteItem("Оранжевый", Color(0xFFFF9500)),
+    ColorPaletteItem("Желтый", Color(0xFFFFCC00)),
+    ColorPaletteItem("Зеленый", Color(0xFF34C759)),
+    ColorPaletteItem("Голубой", Color(0xFF007AFF)),
+    ColorPaletteItem("Фиолетовый", Color(0xFFAF52DE)),
+    ColorPaletteItem("Розовый", Color(0xFFFF2D55))
+)

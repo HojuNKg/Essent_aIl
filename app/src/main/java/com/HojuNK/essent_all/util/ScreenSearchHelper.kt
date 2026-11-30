@@ -20,7 +20,6 @@ import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
@@ -30,19 +29,20 @@ import java.util.Locale
 import java.lang.Character.UnicodeScript as S
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
+import com.google.mlkit.vision.text.TextRecognizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class OcrEngineMode(val key: String, val label: String, val badge: String) {
+    DEFAULT("default", "По умолчанию (текст из интерфейса)", "def"),
     AUTO("auto", "Авто (Контекстный)", "auto"),
     MLKIT("mlkit", "Google ML Kit", "mlkit"),
-    PADDLE("paddle", "ONNX / PaddleOCR", "paddle"),
+    PADDLE("paddle", "ML Kit Chinese/CJK (в проекте нет Paddle)", "cjk"),
     TESSERACT("tesseract", "Tesseract", "tess");
 
     companion object {
@@ -51,8 +51,13 @@ enum class OcrEngineMode(val key: String, val label: String, val badge: String) 
 
         fun getSavedEngineMode(context: Context): OcrEngineMode {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val key = prefs.getString(KEY_ENGINE_MODE, AUTO.key) ?: AUTO.key
-            return entries.find { it.key == key } ?: AUTO
+            // Один раз переводим всех на новый режим по умолчанию; дальше выбор пользователя сохраняется
+            if (!prefs.getBoolean("mode_default_v2", false)) {
+                prefs.edit().putString(KEY_ENGINE_MODE, DEFAULT.key).putBoolean("mode_default_v2", true).apply()
+                return DEFAULT
+            }
+            val key = prefs.getString(KEY_ENGINE_MODE, DEFAULT.key) ?: DEFAULT.key
+            return entries.find { it.key == key } ?: DEFAULT
         }
 
         fun saveEngineMode(context: Context, mode: OcrEngineMode) {
@@ -67,7 +72,8 @@ data class ScreenTextItem(
     val text: String,
     val boundingBox: Rect,
     val engineTag: String = "mlkit",
-    val refined: Boolean = false
+    val refined: Boolean = false,
+    val nodeIndex: Int = -1
 )
 
 data class SupportedLanguage(val code: String, val name: String, val mlKitCode: String)
@@ -230,9 +236,12 @@ object ImagePreProcessor {
     }
 }
 
+/** Кроп, подготовленный для Tesseract: scale и margin нужны, чтобы вернуть рамки слов в координаты кропа. */
 class PreparedCrop(val bitmap: Bitmap, val scale: Float, val margin: Int)
 
 object CropPreprocessor {
+
+    /** Тёмный ли фон: среднее по рамке кропа (в кроп уже добавлены поля вокруг текста). */
     fun isDarkBackground(bmp: Bitmap): Boolean {
         val w = bmp.width
         val h = bmp.height
@@ -252,6 +261,7 @@ object CropPreprocessor {
         return n > 0 && sum / n < 128
     }
 
+    /** Серый, при тёмном фоне инвертированный, с контрастом, увеличенный до удобной для Tesseract высоты. */
     fun forTesseract(crop: Bitmap, invert: Boolean, scaleBoost: Float = 1f): PreparedCrop {
         val h = crop.height.coerceAtLeast(1)
         val scale = ((64f / h) * scaleBoost).coerceIn(1f, 4f)
@@ -288,357 +298,13 @@ object CropPreprocessor {
     }
 }
 
-data class OcrWord(
-    val text: String,
-    val left: Int,
-    val top: Int,
-    val right: Int,
-    val bottom: Int,
-    val conf: Float
-) {
-    val box: Rect get() = Rect(left, top, right, bottom)
-}
-
-data class EngineOutput(
-    val id: String,
-    val scripts: Set<S>,
-    val words: List<OcrWord>,
-    val error: String? = null
-) {
-    val text: String get() = words.joinToString(" ") { it.text }
-    fun meanConf(): Float {
-        if (words.isEmpty()) return 0f
-        return words.map { it.conf }.average().toFloat()
-    }
-}
-
-data class SmartOcrDecision(
-    val text: String,
-    val sources: List<String>,
-    val note: String = ""
-)
-
-object SmartOcr {
-    fun arbitrate(
-        tess: EngineOutput,
-        lat: EngineOutput,
-        cjkList: List<EngineOutput>
-    ): SmartOcrDecision {
-        val tessText = tess.text
-        val latText = lat.text
-        val cjkTextList = cjkList.map { it.text }.filter { it.isNotBlank() }
-
-        val hasCyr = CyrillicVisualRestorer.hasCyrillic(tessText) ||
-                tessText.any { it in 'а'..'я' || it in 'А'..'Я' }
-
-        val isCjk = cjkTextList.any { txt ->
-            txt.any { c -> isCjk(c) || S.of(c.code) == S.HANGUL || S.of(c.code) == S.DEVANAGARI }
-        }
-
-        return when {
-            hasCyr && tessText.isNotBlank() -> {
-                SmartOcrDecision(
-                    text = OcrTextPostProcessor.cleanOcrText(tessText),
-                    sources = listOf("tess_rus"),
-                    note = "cyrillic primary"
-                )
-            }
-            isCjk && cjkTextList.isNotEmpty() -> {
-                val bestCjk = cjkList.filter { it.words.isNotEmpty() }.maxByOrNull { it.meanConf() }
-                if (bestCjk != null) {
-                    SmartOcrDecision(
-                        text = bestCjk.text,
-                        sources = listOf(bestCjk.id),
-                        note = "cjk primary"
-                    )
-                } else if (latText.isNotBlank()) {
-                    SmartOcrDecision(
-                        text = latText,
-                        sources = listOf(lat.id),
-                        note = "latin fallback"
-                    )
-                } else {
-                    SmartOcrDecision(text = tessText, sources = listOf("tess"), note = "tess fallback")
-                }
-            }
-            latText.isNotBlank() -> {
-                SmartOcrDecision(
-                    text = latText,
-                    sources = listOf(lat.id),
-                    note = "latin primary"
-                )
-            }
-            tessText.isNotBlank() -> {
-                SmartOcrDecision(
-                    text = tessText,
-                    sources = listOf(tess.id),
-                    note = "tess fallback"
-                )
-            }
-            else -> {
-                SmartOcrDecision(text = "", sources = emptyList(), note = "empty")
-            }
-        }
-    }
-}
-
-object CyrillicVisualRestorer {
-    private val visualMap = mapOf(
-        'n' to 'п', 'p' to 'р', 'u' to 'и', 'v' to 'в', 'm' to 'т',
-        'w' to 'ш', 'b' to 'б', 'y' to 'у', 'x' to 'х', 'c' to 'с',
-        'o' to 'о', 'a' to 'а', 'e' to 'е', 'k' to 'к', 'h' to 'н',
-        'g' to 'д', 'z' to 'з', 'r' to 'г', 'l' to 'л',
-        'N' to 'П', 'P' to 'Р', 'U' to 'И', 'V' to 'В', 'M' to 'Т',
-        'W' to 'Ш', 'B' to 'В', 'Y' to 'У', 'X' to 'Х', 'C' to 'С',
-        'O' to 'О', 'A' to 'А', 'E' to 'Е', 'K' to 'К', 'H' to 'Н',
-        'G' to 'Д', 'Z' to 'З', 'R' to 'Г', 'L' to 'Л'
-    )
-
-    fun hasCyrillic(text: String): Boolean {
-        return text.any { it in '\u0400'..'\u04FF' }
-    }
-
-    fun isLikelyVisualCyrillic(text: String): Boolean {
-        if (hasCyrillic(text)) return false
-        val words = text.split(Regex("\\s+")).filter { it.length >= 2 }
-        if (words.isEmpty()) return false
-
-        var lookalikeCount = 0
-        for (w in words) {
-            val lower = w.lowercase()
-            if (lower.contains("np") || lower.contains("pu") || lower.contains("uv") ||
-                lower.contains("em") || lower.contains("ha") || lower.contains("oi") ||
-                lower.contains("ck") || lower.contains("ob") || lower.contains("we") ||
-                lower.contains("ue") || lower.contains("hp") || lower.contains("uo") ||
-                lower.contains("npo") || lower.contains("npu") || lower.contains("mae") ||
-                lower.contains("mo") || lower.contains("me") || lower.contains("uu")
-            ) {
-                lookalikeCount++
-            }
-        }
-        return lookalikeCount > 0
-    }
-
-    fun restoreCyrillic(text: String): String {
-        val sb = StringBuilder()
-        for (ch in text) {
-            sb.append(visualMap[ch] ?: ch)
-        }
-        return sb.toString()
-    }
-}
-
-object OcrTextPostProcessor {
-    private val latinToCyrillicMap = mapOf(
-        'a' to 'а', 'A' to 'А',
-        'B' to 'В',
-        'c' to 'с', 'C' to 'С',
-        'e' to 'е', 'E' to 'Е',
-        'H' to 'Н',
-        'K' to 'К',
-        'M' to 'М',
-        'o' to 'о', 'O' to 'О',
-        'p' to 'р', 'P' to 'Р',
-        'T' to 'Т',
-        'x' to 'х', 'X' to 'Х',
-        'y' to 'у', 'Y' to 'У'
-    )
-
-    fun cleanOcrText(rawText: String): String {
-        val words = rawText.split("\\s+".toRegex())
-        val cleanedWords = words.map { word ->
-            fixWord(word)
-        }
-        return cleanedWords.joinToString(" ")
-    }
-
-    private fun fixWord(word: String): String {
-        if (word.length <= 1) return word
-
-        val cyrillicCount = word.count { it in 'а'..'я' || it in 'А'..'Я' }
-        val latinCount = word.count { it in 'a'..'z' || it in 'A'..'Z' }
-
-        var fixed = word
-
-        if (cyrillicCount > latinCount && latinCount > 0) {
-            val sb = StringBuilder()
-            for (ch in fixed) {
-                sb.append(latinToCyrillicMap[ch] ?: ch)
-            }
-            fixed = sb.toString()
-        } else if (cyrillicCount == 0 && latinCount > 0) {
-            if (CyrillicVisualRestorer.isLikelyVisualCyrillic(fixed)) {
-                fixed = CyrillicVisualRestorer.restoreCyrillic(fixed)
-            }
-        }
-
-        if (!fixed.all { it.isUpperCase() }) {
-            val first = fixed.first()
-            val rest = fixed.substring(1).lowercase()
-            fixed = first + rest
-        }
-
-        return fixed
-    }
-}
-
-data class Word(val text: String, val box: Rect, val conf: Float)
-
-data class Result(val engine: Engine, val words: List<Word>, val error: String? = null) {
-    val text get() = words.joinToString(" ") { it.text }
-}
-
-fun Result.toEngineOutput(): EngineOutput {
-    val ocrWords = words.map { OcrWord(it.text, it.box.left, it.box.top, it.box.right, it.box.bottom, it.conf) }
-    return EngineOutput(engine.id, engine.scripts, ocrWords, error)
-}
-
-interface Engine {
-    val id: String
-    val scripts: Set<S>
-    val latinOnly: Boolean get() = false
-    val trust: Float get() = 1f
-    suspend fun run(img: Bitmap): Result
-}
-
-enum class Grp { CL, HAN, JA, KO, AR, DEV, OTHER }
-
-fun grp(s: S): Grp = when (s) {
-    S.CYRILLIC, S.LATIN -> Grp.CL
-    S.HAN -> Grp.HAN
-    S.HIRAGANA, S.KATAKANA -> Grp.JA
-    S.HANGUL -> Grp.KO
-    S.ARABIC -> Grp.AR
-    S.DEVANAGARI -> Grp.DEV
-    else -> Grp.OTHER
-}
-
-fun dominant(t: String): S? = t.codePoints().filter(Character::isLetter).toArray()
-    .groupBy { S.of(it) }.maxByOrNull { it.value.size }?.key
-
-fun detectScripts(results: List<Result>, osd: S?): Set<S> {
-    val w = HashMap<S, Float>()
-    for (r in results) for (x in r.words) if (x.conf >= 0.6f)
-        x.text.codePoints().filter(Character::isLetter).forEach { cp -> w.merge(S.of(cp), x.conf, Float::plus) }
-    val total = w.values.sum().coerceAtLeast(1f)
-    return (w.filter { it.value / total >= 0.08f }.keys + listOfNotNull(osd)).toSet()
-}
-
-class ScreenContext {
-    private val history = mutableMapOf<S, Int>()
-    fun add(text: String) {
-        text.codePoints().filter(Character::isLetter).forEach { cp ->
-            val script = S.of(cp)
-            history[script] = (history[script] ?: 0) + 1
-        }
-    }
-    fun share(script: S): Float {
-        val total = history.values.sum().toFloat().coerceAtLeast(1f)
-        return (history[script] ?: 0) / total
-    }
-}
-
-class Cand(val e: Engine, val w: Word, var score: Float = 0f)
-
-fun mergeWords(all: List<Result>, ctx: ScreenContext): String {
-    val cands = all.flatMap { r -> r.words.map { Cand(r.engine, it) } }
-    val clusters = cluster(cands)
-    val picked = clusters.map { c ->
-        val veto = c.any { !it.e.latinOnly && dominant(it.w.text).let { s -> s != null && s != S.LATIN } && it.w.conf >= 0.7f }
-        c.forEach { x ->
-            val sc = dominant(x.w.text)
-            val supported = when (sc) {
-                S.CYRILLIC -> if (x.e.id == "tess_rus") 1.8f else 0.05f
-                null, S.COMMON -> 1f
-                else -> if (sc in x.e.scripts) 1f else 0.15f
-            }
-            val pure = if (mixedRatio(x.w.text) > 0f) 0.3f else 1f
-            val prior = 0.85f + 0.15f * (sc?.let(ctx::share) ?: 0f)
-            val vetoK = if (veto && x.e.latinOnly) 0.1f else 1f
-            x.score = x.w.conf * supported * pure * x.e.trust * prior * vetoK
-        }
-        c.maxBy { it.score }
-    }.sortedBy { it.w.box.left }
-    return join(picked.map { it.w.text })
-}
-
-fun cluster(items: List<Cand>): List<List<Cand>> {
-    val out = mutableListOf<MutableList<Cand>>()
-    for (c in items.sortedBy { it.w.box.left }) {
-        val g = out.firstOrNull { overlapX(it.first().w.box, c.w.box) > 0.5f }
-        if (g != null) g += c else out += mutableListOf(c)
-    }
-    return out
-}
-
-fun overlapX(a: Rect, b: Rect): Float {
-    val inter = (minOf(a.right, b.right) - maxOf(a.left, b.left)).coerceAtLeast(0)
-    return inter.toFloat() / minOf(a.width(), b.width()).coerceAtLeast(1)
-}
-
-fun isCjk(c: Char) = S.of(c.code) in setOf(S.HAN, S.HIRAGANA, S.KATAKANA)
-
-fun join(ws: List<String>) = buildString {
-    ws.forEachIndexed { i, w ->
-        if (i > 0 && !(isCjk(ws[i - 1].last()) && isCjk(w.first()))) append(' ')
-        append(w)
-    }
-}
-
-fun lineScore(r: Result, all: List<Result>, ctx: ScreenContext): Float {
-    val textScript = dominant(r.text)
-    val cyrBonus = if (textScript == S.CYRILLIC && r.engine.id == "tess_rus") 1.5f else 1.0f
-    val conf = r.words.map { it.conf }.average().toFloat()
-    val others = all.filter { it !== r }
-    val agree = if (others.isEmpty()) 0f else others.map { similarity(r.text, it.text) }.average().toFloat()
-    return (0.45f * conf * r.engine.trust + 0.30f * (1f - mixedRatio(r.text)) + 0.25f * agree) * cyrBonus
-}
-
-fun similarity(s1: String, s2: String): Float {
-    if (s1 == s2) return 1f
-    val maxLen = maxOf(s1.length, s2.length)
-    if (maxLen == 0) return 1f
-    val dist = levenshteinDistance(s1, s2)
-    return (1f - dist.toFloat() / maxLen).coerceIn(0f, 1f)
-}
-
-fun levenshteinDistance(s1: String, s2: String): Int {
-    val dp = IntArray(s2.length + 1) { it }
-    for (i in 1..s1.length) {
-        var prev = i - 1
-        dp[0] = i
-        for (j in 1..s2.length) {
-            val temp = dp[j]
-            val cost = if (s1[i - 1] == s2[j - 1]) 0 else 1
-            dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
-            prev = temp
-        }
-    }
-    return dp[s2.length]
-}
-
-fun mixedRatio(text: String): Float {
-    val cyr = text.count { it in 'а'..'я' || it in 'А'..'Я' }
-    val lat = text.count { it in 'a'..'z' || it in 'A'..'Z' }
-    if (cyr > 0 && lat > 0) {
-        return (minOf(cyr, lat).toFloat() / (cyr + lat))
-    }
-    return 0f
-}
-
-suspend fun Engine.runSafe(img: Bitmap): Result = try {
-    withTimeoutOrNull(2500) { run(img) } ?: Result(this, emptyList(), "timeout")
-} catch (t: Throwable) {
-    Log.e("OCR", "$id: $t")
-    Result(this, emptyList(), t.toString())
-}
-
 class ScreenOcrHelper(private val context: Context? = null) {
 
     companion object {
         @Volatile
         private var shared: ScreenOcrHelper? = null
 
+        /** Один экземпляр на процесс: модели Tesseract и ML Kit не пересоздаются на каждый скан и тап. */
         fun get(context: Context): ScreenOcrHelper =
             shared ?: synchronized(this) {
                 shared ?: ScreenOcrHelper(context.applicationContext).also { shared = it }
@@ -653,308 +319,109 @@ class ScreenOcrHelper(private val context: Context? = null) {
     private var tessApi: TessBaseAPI? = null
     private var isTessInitialized = false
 
-    val paddleCyr = object : Engine {
-        override val id = "paddle_cyr"
-        override val scripts = setOf(S.CYRILLIC, S.LATIN)
-        override val trust = 0.95f
-        override suspend fun run(img: Bitmap): Result = runMlKitToResult(img, this)
-    }
+    /** TessBaseAPI не потокобезопасен: все обращения (init, распознавание) идут под этим замком. */
+    private val tessLock = Any()
 
-    val tessRus = object : Engine {
-        override val id = "tess_rus"
-        override val scripts = setOf(S.CYRILLIC, S.LATIN)
-        override val trust = 0.90f
-        override suspend fun run(img: Bitmap): Result = runTesseractToResult(img, this)
-    }
+    // Какие письменности каждый движок реально умеет читать. Это основа арбитража в SmartOcr.
+    private val scLatin = setOf(S.LATIN, S.COMMON)
+    private val scTess = setOf(S.CYRILLIC, S.LATIN, S.COMMON)
+    private val scZh = setOf(S.HAN, S.LATIN, S.COMMON)
+    private val scJa = setOf(S.HIRAGANA, S.KATAKANA, S.HAN, S.LATIN, S.COMMON)
+    private val scKo = setOf(S.HANGUL, S.LATIN, S.COMMON)
+    private val scDeva = setOf(S.DEVANAGARI, S.LATIN, S.COMMON)
 
-    val mlkitLatin = object : Engine {
-        override val id = "mlkit_latin"
-        override val scripts = setOf(S.LATIN)
-        override val latinOnly = true
-        override val trust = 0.60f
-        override suspend fun run(img: Bitmap): Result = runMlKitToResult(img, this)
-    }
-
-    val paddleCh = object : Engine {
-        override val id = "paddle_ch"
-        override val scripts = setOf(S.HAN)
-        override val trust = 0.95f
-        override suspend fun run(img: Bitmap): Result = runChineseToResult(img, this)
-    }
-
-    val mlkitJapanese = object : Engine {
-        override val id = "mlkit_japanese"
-        override val scripts = setOf(S.HIRAGANA, S.KATAKANA, S.HAN)
-        override val trust = 0.95f
-        override suspend fun run(img: Bitmap): Result = runJapaneseToResult(img, this)
-    }
-
-    val mlkitKorean = object : Engine {
-        override val id = "mlkit_korean"
-        override val scripts = setOf(S.HANGUL, S.HAN)
-        override val trust = 0.95f
-        override suspend fun run(img: Bitmap): Result = runKoreanToResult(img, this)
-    }
-
-    val mlkitDevanagari = object : Engine {
-        override val id = "mlkit_devanagari"
-        override val scripts = setOf(S.DEVANAGARI)
-        override val trust = 0.90f
-        override suspend fun run(img: Bitmap): Result = runDevanagariToResult(img, this)
-    }
-
-    val SPECIALISTS: Map<S, List<Engine>> by lazy {
-        mapOf(
-            S.CYRILLIC to listOf(tessRus),
-            S.LATIN to listOf(mlkitLatin, tessRus),
-            S.HAN to listOf(paddleCh, mlkitJapanese, mlkitKorean),
-            S.HIRAGANA to listOf(mlkitJapanese),
-            S.KATAKANA to listOf(mlkitJapanese),
-            S.HANGUL to listOf(mlkitKorean),
-            S.DEVANAGARI to listOf(mlkitDevanagari)
-        )
-    }
-
-    private suspend fun runMlKitToResult(bitmap: Bitmap, engine: Engine): Result =
-        suspendCoroutine { cont ->
-            val image = InputImage.fromBitmap(bitmap, 0)
-            mlKitRecognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val words = mutableListOf<Word>()
-                    for (block in visionText.textBlocks) {
-                        for (line in block.lines) {
-                            for (element in line.elements) {
-                                val box = element.boundingBox ?: continue
-                                val rawText = element.text.trim()
-                                if (rawText.isNotEmpty()) {
-                                    words.add(Word(text = rawText, box = box, conf = 0.5f))
-                                }
-                            }
-                        }
-                    }
-                    cont.resume(Result(engine, words))
-                }
-                .addOnFailureListener { e ->
-                    cont.resume(Result(engine, emptyList(), e.message))
-                }
-        }
-
-    private suspend fun runChineseToResult(bitmap: Bitmap, engine: Engine): Result =
-        suspendCoroutine { cont ->
-            val image = InputImage.fromBitmap(bitmap, 0)
-            chineseRecognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val words = mutableListOf<Word>()
-                    for (block in visionText.textBlocks) {
-                        for (line in block.lines) {
-                            val box = line.boundingBox ?: continue
-                            val rawText = line.text.trim()
-                            if (rawText.isNotEmpty()) {
-                                words.add(Word(text = rawText, box = box, conf = 0.95f))
-                            }
-                        }
-                    }
-                    cont.resume(Result(engine, words))
-                }
-                .addOnFailureListener { e ->
-                    cont.resume(Result(engine, emptyList(), e.message))
-                }
-        }
-
-    private suspend fun runJapaneseToResult(bitmap: Bitmap, engine: Engine): Result =
-        suspendCoroutine { cont ->
-            val image = InputImage.fromBitmap(bitmap, 0)
-            japaneseRecognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val words = mutableListOf<Word>()
-                    for (block in visionText.textBlocks) {
-                        for (line in block.lines) {
-                            val box = line.boundingBox ?: continue
-                            val rawText = line.text.trim()
-                            if (rawText.isNotEmpty()) {
-                                words.add(Word(text = rawText, box = box, conf = 0.95f))
-                            }
-                        }
-                    }
-                    cont.resume(Result(engine, words))
-                }
-                .addOnFailureListener { e ->
-                    cont.resume(Result(engine, emptyList(), e.message))
-                }
-        }
-
-    private suspend fun runKoreanToResult(bitmap: Bitmap, engine: Engine): Result =
-        suspendCoroutine { cont ->
-            val image = InputImage.fromBitmap(bitmap, 0)
-            koreanRecognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val words = mutableListOf<Word>()
-                    for (block in visionText.textBlocks) {
-                        for (line in block.lines) {
-                            val box = line.boundingBox ?: continue
-                            val rawText = line.text.trim()
-                            if (rawText.isNotEmpty()) {
-                                words.add(Word(text = rawText, box = box, conf = 0.95f))
-                            }
-                        }
-                    }
-                    cont.resume(Result(engine, words))
-                }
-                .addOnFailureListener { e ->
-                    cont.resume(Result(engine, emptyList(), e.message))
-                }
-        }
-
-    private suspend fun runDevanagariToResult(bitmap: Bitmap, engine: Engine): Result =
-        suspendCoroutine { cont ->
-            val image = InputImage.fromBitmap(bitmap, 0)
-            devanagariRecognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val words = mutableListOf<Word>()
-                    for (block in visionText.textBlocks) {
-                        for (line in block.lines) {
-                            val box = line.boundingBox ?: continue
-                            val rawText = line.text.trim()
-                            if (rawText.isNotEmpty()) {
-                                words.add(Word(text = rawText, box = box, conf = 0.90f))
-                            }
-                        }
-                    }
-                    cont.resume(Result(engine, words))
-                }
-                .addOnFailureListener { e ->
-                    cont.resume(Result(engine, emptyList(), e.message))
-                }
-        }
-
-    private fun runTesseractToResult(bitmap: Bitmap, engine: Engine): Result {
-        val ctx = context ?: return Result(engine, emptyList(), "No context")
-        val isReady = initTesseract(ctx)
-        if (!isReady || tessApi == null) return Result(engine, emptyList(), "Tesseract init failed")
-
-        return try {
-            val api = tessApi!!
+    /** Прогрев Tesseract в фоне, чтобы первое нажатие на блок не ждало загрузки моделей. */
+    fun warmUp() {
+        val ctx = context ?: return
+        Thread {
             try {
-                api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
-            } catch (e: Throwable) {}
-            api.setImage(bitmap)
-            val recognizedText = api.utF8Text
+                synchronized(tessLock) { initTesseract(ctx) }
+            } catch (t: Throwable) {
+                Log.e("OCR", "warmUp failed: ${t.message}")
+            }
+        }.start()
+    }
 
-            val words = mutableListOf<Word>()
-            val iterator = api.resultIterator
-            if (iterator != null) {
-                iterator.begin()
-                do {
-                    val wordText = iterator.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD)
-                    val rectArray = iterator.getBoundingBox(TessBaseAPI.PageIteratorLevel.RIL_WORD)
-                    val conf = iterator.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD) / 100f
-                    if (!wordText.isNullOrBlank() && rectArray != null && rectArray.size >= 4) {
-                        val box = Rect(rectArray[0], rectArray[1], rectArray[2], rectArray[3])
-                        words.add(Word(text = wordText.trim(), box = box, conf = conf.coerceIn(0f, 1f)))
+    // ------------------------------------------------------------------
+    // Стадия 1: быстро найти рамки строк (текст здесь предварительный)
+    // ------------------------------------------------------------------
+
+    suspend fun scanLines(bitmap: Bitmap): List<ScreenTextItem> = coroutineScope {
+        val latin = async { mlKitLines(mlKitRecognizer, bitmap) }
+        val han = async { mlKitLines(chineseRecognizer, bitmap) }
+        val all = (latin.await() + han.await()).filter { it.first.width() > 4 && it.first.height() > 4 }
+
+        // Большая рамка вытесняет вложенные в неё меньшие (строка «hoyo-mix + иероглифы» целиком, а не обрывками).
+        val kept = ArrayList<Pair<Rect, String>>()
+        for (c in all.sortedByDescending { it.first.width().toLong() * it.first.height() }) {
+            val area = c.first.width().toLong() * c.first.height()
+            val covered = kept.any { k ->
+                val inter = Rect()
+                inter.setIntersect(k.first, c.first) && inter.width().toLong() * inter.height() >= 0.6 * area
+            }
+            if (!covered) kept += c
+        }
+        kept.sortedWith(compareBy({ it.first.top }, { it.first.left }))
+            .mapIndexed { i, (rect, text) -> ScreenTextItem("auto_$i", text, rect, engineTag = "scan") }
+    }
+
+    private suspend fun mlKitLines(recognizer: TextRecognizer, bitmap: Bitmap): List<Pair<Rect, String>> =
+        suspendCancellableCoroutine { cont ->
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { text ->
+                    val out = ArrayList<Pair<Rect, String>>()
+                    for (block in text.textBlocks) {
+                        for (line in block.lines) {
+                            val b = line.boundingBox ?: continue
+                            val t = line.text.trim()
+                            if (t.isNotEmpty()) out += Pair(Rect(b), t)
+                        }
                     }
-                } while (iterator.next(TessBaseAPI.PageIteratorLevel.RIL_WORD))
-            }
-
-            if (words.isEmpty() && !recognizedText.isNullOrBlank()) {
-                val lines = recognizedText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-                val fallbackWords = lines.mapIndexed { idx, lineText ->
-                    val top = (bitmap.height * (idx + 1) / (lines.size + 1)) - 20
-                    val bottom = top + 40
-                    Word(
-                        text = lineText,
-                        box = Rect(10, top.coerceAtLeast(0), bitmap.width - 10, bottom.coerceAtMost(bitmap.height)),
-                        conf = 0.8f
-                    )
+                    if (cont.isActive) cont.resume(out)
                 }
-                words.addAll(fallbackWords)
-            }
-
-            api.clear()
-            Log.d("OCR", "runTesseractToResult returned ${words.size} words for Tesseract")
-            Result(engine, words)
-        } catch (t: Throwable) {
-            Log.e("OCR", "runTesseractToResult error: ${t.message}", t)
-            Result(engine, emptyList(), t.message)
-        }
-    }
-
-    suspend fun recognizeEnsembleItems(bitmap: Bitmap, ctx: ScreenContext = ScreenContext()): List<ScreenTextItem> = coroutineScope {
-        val probe = listOf(paddleCyr, paddleCh, tessRus).map { async { it.runSafe(bitmap) } }.awaitAll()
-        val present = detectScripts(probe, null)
-
-        Log.d("OCR", "Ensemble probe completed. Present scripts: $present")
-
-        if (present.map(::grp).toSet().size <= 1) {
-            val ok = probe.filter { it.words.isNotEmpty() }
-            if (ok.size >= 2 && similarity(ok[0].text, ok[1].text) > 0.85f) {
-                val best = ok.maxBy { lineScore(it, ok, ctx) }
-                Log.d("OCR", "Ensemble fast path selected engine: ${best.engine.id}")
-                return@coroutineScope best.words.mapIndexed { idx, w ->
-                    ScreenTextItem("auto_$idx", w.text, w.box, engineTag = "auto")
-                }
-            }
+                .addOnFailureListener { if (cont.isActive) cont.resume(emptyList()) }
         }
 
-        val extra = present.flatMap { SPECIALISTS[it].orEmpty() }
-            .distinct()
-            .filter { e -> probe.none { it.engine == e } }
-            .map { async { it.runSafe(bitmap) } }.awaitAll()
-
-        val all = (probe + extra).filter { it.words.isNotEmpty() }
-        if (all.isEmpty()) return@coroutineScope emptyList()
-
-        if (present.map(::grp).toSet().size <= 1) {
-            val best = all.maxBy { lineScore(it, all, ctx) }
-            Log.d("OCR", "Ensemble single-script selected engine: ${best.engine.id}")
-            return@coroutineScope best.words.mapIndexed { idx, w ->
-                ScreenTextItem("auto_$idx", w.text, w.box, engineTag = "auto")
-            }
-        } else {
-            val cands = all.flatMap { r -> r.words.map { Cand(r.engine, it) } }
-            val clusters = cluster(cands)
-            val picked = clusters.map { c ->
-                val veto = c.any { !it.e.latinOnly && dominant(it.w.text).let { s -> s != null && s != S.LATIN } && it.w.conf >= 0.8f }
-                c.forEach { x ->
-                    val sc = dominant(x.w.text)
-                    val supported = if (sc == null || sc == S.COMMON || sc in x.e.scripts) 1f else 0.15f
-                    val pure = if (mixedRatio(x.w.text) > 0f) 0.3f else 1f
-                    val prior = 0.85f + 0.15f * (sc?.let(ctx::share) ?: 0f)
-                    val vetoK = if (veto && x.e.latinOnly) 0.3f else 1f
-                    x.score = x.w.conf * supported * pure * x.e.trust * prior * vetoK
-                }
-                c.maxBy { it.score }
-            }.sortedBy { it.w.box.left }
-
-            Log.d("OCR", "Ensemble mixed-script merged ${picked.size} words from ${all.size} engines")
-            return@coroutineScope picked.mapIndexed { idx, cand ->
-                ScreenTextItem("auto_$idx", cand.w.text, cand.w.box, engineTag = "auto")
-            }
-        }
-    }
-
-    suspend fun recognizeEnsemble(crop: Bitmap, ctx: ScreenContext = ScreenContext()): String = coroutineScope {
-        val items = recognizeEnsembleItems(crop, ctx)
-        items.joinToString(" ") { it.text }
-    }
+    // ------------------------------------------------------------------
+    // Стадия 2: точный текст выбранной строки (вызывается при нажатии на блок)
+    // ------------------------------------------------------------------
 
     suspend fun refineLine(screenshot: Bitmap, item: ScreenTextItem): ScreenTextItem =
         withContext(Dispatchers.Default) {
+            val started = System.currentTimeMillis()
             try {
                 val box = item.boundingBox
                 val pad = (box.height() * 0.3f).toInt().coerceIn(6, 24)
                 val crop = cropBitmap(screenshot, box, pad)
 
-                val tessRes = runTesseractToResult(crop, tessRus).toEngineOutput()
-                val latRes = runMlKitToResult(crop, mlkitLatin).toEngineOutput()
-                val zhRes = runChineseToResult(crop, paddleCh).toEngineOutput()
+                val outputs: List<EngineOutput>? = withTimeoutOrNull(10_000) {
+                    coroutineScope {
+                        val tess = async { tesseractLine(crop) }
+                        val lat = async { mlKitWords(mlKitRecognizer, crop, "mlkit_latin", scLatin) }
+                        val zh = async { mlKitWords(chineseRecognizer, crop, "mlkit_zh", scZh) }
+                        val ja = async { mlKitWords(japaneseRecognizer, crop, "mlkit_ja", scJa) }
+                        val ko = async { mlKitWords(koreanRecognizer, crop, "mlkit_ko", scKo) }
+                        val dv = async { mlKitWords(devanagariRecognizer, crop, "mlkit_deva", scDeva) }
+                        listOf(tess.await(), lat.await(), zh.await(), ja.await(), ko.await(), dv.await())
+                    }
+                }
+                if (outputs == null) {
+                    Log.w("OCR", "refine timeout for ${item.id}")
+                    return@withContext item.copy(refined = true)
+                }
 
-                val decision = SmartOcr.arbitrate(tessRes, latRes, listOf(zhRes))
+                // Полный разбор в логе: по нему подбираются пороги в OcrTuning (adb logcat -s OCR)
+                for (o in outputs) {
+                    Log.d("OCR", "  ${o.id} conf=${"%.2f".format(o.meanConf())} err=${o.error} text=${o.words.joinToString(" ") { w -> w.text }}")
+                }
+                val decision = SmartOcr.arbitrate(outputs[0], outputs[1], outputs.drop(2))
+                Log.d("OCR", "refine ${item.id} ${System.currentTimeMillis() - started}ms -> [${decision.text}] src=${decision.sources} ${decision.note}")
 
-                if (decision.text.isNotBlank()) {
+                if (decision.text.isBlank()) {
+                    item.copy(refined = true)
+                } else {
                     val tag = "auto:" + decision.sources.joinToString("+") { it.removePrefix("mlkit_") }
                     item.copy(text = decision.text, engineTag = tag, refined = true)
-                } else {
-                    item.copy(refined = true)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -963,6 +430,90 @@ class ScreenOcrHelper(private val context: Context? = null) {
                 item.copy(refined = true)
             }
         }
+
+    /** ML Kit на уровне слов с НАСТОЯЩЕЙ уверенностью (а не константой 0.5/0.95, как было раньше). */
+    private suspend fun mlKitWords(recognizer: TextRecognizer, bitmap: Bitmap, id: String, scripts: Set<S>): EngineOutput =
+        suspendCancellableCoroutine { cont ->
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { text ->
+                    val words = ArrayList<OcrWord>()
+                    for (block in text.textBlocks) {
+                        for (line in block.lines) {
+                            for (el in line.elements) {
+                                val b = el.boundingBox ?: continue
+                                val t = el.text.trim()
+                                if (t.isEmpty()) continue
+                                val c = el.confidence
+                                words += OcrWord(t, b.left, b.top, b.right, b.bottom, if (c > 0f) c else 0.6f)
+                            }
+                        }
+                    }
+                    if (cont.isActive) cont.resume(EngineOutput(id, scripts, words))
+                }
+                .addOnFailureListener { e ->
+                    if (cont.isActive) cont.resume(EngineOutput(id, scripts, emptyList(), e.message ?: "mlkit error"))
+                }
+        }
+
+    private fun tesseractLine(crop: Bitmap): EngineOutput {
+        val ctx = context ?: return EngineOutput("tess", scTess, emptyList(), "No context")
+        return synchronized(tessLock) {
+            if (!initTesseract(ctx) || tessApi == null) {
+                EngineOutput("tess", scTess, emptyList(), "Tesseract init failed")
+            } else {
+                val api = tessApi!!
+                try {
+                    val dark = CropPreprocessor.isDarkBackground(crop)
+                    var best = tessPass(api, CropPreprocessor.forTesseract(crop, invert = dark))
+                    // Низкая уверенность: ещё одна попытка с другой полярностью и бóльшим масштабом
+                    if (best.meanConf() < 0.65f) {
+                        val alt = tessPass(api, CropPreprocessor.forTesseract(crop, invert = !dark, scaleBoost = 1.5f))
+                        if (alt.meanConf() > best.meanConf()) best = alt
+                    }
+                    best
+                } catch (t: Throwable) {
+                    EngineOutput("tess", scTess, emptyList(), t.message ?: "tess error")
+                }
+            }
+        }
+    }
+
+    private fun tessPass(api: TessBaseAPI, p: PreparedCrop): EngineOutput {
+        api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SINGLE_LINE
+        api.setImage(p.bitmap)
+        var words = tessWords(api, p)
+        if (words.isEmpty()) {
+            api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
+            words = tessWords(api, p)
+        }
+        api.clear()
+        return EngineOutput("tess", scTess, words)
+    }
+
+    private fun tessWords(api: TessBaseAPI, p: PreparedCrop): List<OcrWord> {
+        val out = ArrayList<OcrWord>()
+        val iter = api.resultIterator ?: return out
+        try {
+            iter.begin()
+            do {
+                val t = iter.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD)
+                val r = iter.getBoundingBox(TessBaseAPI.PageIteratorLevel.RIL_WORD)
+                val c = iter.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD) / 100f
+                if (!t.isNullOrBlank() && r != null && r.size >= 4) {
+                    // обратно в координаты кропа: убрать поля и масштаб
+                    out += OcrWord(
+                        t.trim(),
+                        ((r[0] - p.margin) / p.scale).toInt(), ((r[1] - p.margin) / p.scale).toInt(),
+                        ((r[2] - p.margin) / p.scale).toInt(), ((r[3] - p.margin) / p.scale).toInt(),
+                        c.coerceIn(0f, 1f)
+                    )
+                }
+            } while (iter.next(TessBaseAPI.PageIteratorLevel.RIL_WORD))
+        } finally {
+            iter.delete()
+        }
+        return out
+    }
 
     private fun isGmsAvailable(ctx: Context): Boolean {
         return try {
@@ -1097,60 +648,10 @@ class ScreenOcrHelper(private val context: Context? = null) {
         }
     }
 
-    fun recognizeHybrid(preparedBitmap: Bitmap, onResult: (List<ScreenTextItem>) -> Unit) {
-        kotlinx.coroutines.runBlocking {
-            try {
-                val tessRes = runTesseractToResult(preparedBitmap, tessRus)
-                val paddleRes = runChineseToResult(preparedBitmap, paddleCh)
-
-                val tessItems = tessRes.words.mapIndexed { idx, w ->
-                    ScreenTextItem("tess_$idx", w.text, w.box, engineTag = "tess")
-                }
-                val paddleItems = paddleRes.words.mapIndexed { idx, w ->
-                    ScreenTextItem("paddle_$idx", w.text, w.box, engineTag = "paddle")
-                }
-
-                val cjkItems = paddleItems.filter { item ->
-                    item.text.any { c -> isCjk(c) || S.of(c.code) == S.HAN }
-                }
-
-                val nonCjkTessItems = tessItems.filter { item ->
-                    !item.text.any { c -> isCjk(c) || S.of(c.code) == S.HAN }
-                }
-
-                val finalItems = mutableListOf<ScreenTextItem>()
-                finalItems.addAll(cjkItems)
-
-                for (item in nonCjkTessItems) {
-                    val overlapsCjk = cjkItems.any { cjk ->
-                        val inter = Rect()
-                        val hasIntersect = inter.setIntersect(item.boundingBox, cjk.boundingBox)
-                        val areaInter = if (hasIntersect) inter.width().toLong() * inter.height() else 0L
-                        val areaItem = item.boundingBox.width().toLong() * item.boundingBox.height()
-                        areaItem > 0 && (areaInter.toFloat() / areaItem) > 0.4f
-                    }
-                    if (!overlapsCjk) {
-                        finalItems.add(item)
-                    }
-                }
-
-                Log.d("OCR", "Hybrid OCR result: ${cjkItems.size} CJK items (paddle), ${finalItems.size - cjkItems.size} non-CJK items (tess)")
-
-                if (finalItems.isNotEmpty()) {
-                    onResult(finalItems)
-                } else {
-                    runMlKit(preparedBitmap, engineTag = "mlkit", onResult = onResult)
-                }
-            } catch (e: Throwable) {
-                Log.e("OCR", "recognizeHybrid error: ${e.message}", e)
-                runMlKit(preparedBitmap, engineTag = "mlkit", onResult = onResult)
-            }
-        }
-    }
-
     fun recognizeBitmap(
         bitmap: Bitmap,
-        engineMode: OcrEngineMode = OcrEngineMode.AUTO,
+        engineMode: OcrEngineMode = OcrEngineMode.DEFAULT,
+        snapshot: A11ySnapshot? = null,
         onResult: (List<ScreenTextItem>) -> Unit
     ) {
         java.util.concurrent.Executors.newSingleThreadExecutor().execute {
@@ -1158,7 +659,7 @@ class ScreenOcrHelper(private val context: Context? = null) {
                 val preparedBitmap = ImagePreProcessor.prepareBitmapForOcr(bitmap)
                 ImagePreProcessor.saveDebugBitmap(context, preparedBitmap)
                 val ctx = context
-                val selectedMode = if (engineMode == OcrEngineMode.AUTO && ctx != null) {
+                val selectedMode = if (engineMode == OcrEngineMode.DEFAULT && ctx != null) {
                     OcrEngineMode.getSavedEngineMode(ctx)
                 } else {
                     engineMode
@@ -1170,13 +671,33 @@ class ScreenOcrHelper(private val context: Context? = null) {
                     OcrEngineMode.MLKIT -> runMlKit(preparedBitmap, engineTag = "mlkit", onResult = onResult)
                     OcrEngineMode.TESSERACT -> runTesseract(preparedBitmap, engineTag = "tess", allowFallback = false, onResult = onResult)
                     OcrEngineMode.PADDLE -> runPaddle(preparedBitmap, engineTag = "paddle", onResult = onResult)
-                    OcrEngineMode.AUTO -> recognizeHybrid(preparedBitmap, onResult = onResult)
+                    OcrEngineMode.DEFAULT -> {
+                        // Текст берётся из дерева интерфейса (точный, без OCR). OCR подключается только там,
+                        // где дерево пустое или на экране много картинок/WebView.
+                        if (snapshot == null) {
+                            runAuto(bitmap, onResult)
+                        } else if (!AccessibilityTextCollector.needsOcr(snapshot)) {
+                            onResult(snapshot.items)
+                        } else {
+                            warmUp()
+                            val ocr = kotlinx.coroutines.runBlocking(Dispatchers.Default) { scanLines(bitmap) }
+                            onResult(AccessibilityTextCollector.mergeWithOcr(snapshot.items, ocr))
+                        }
+                    }
+                    OcrEngineMode.AUTO -> runAuto(bitmap, onResult)
                 }
             } catch (e: Throwable) {
                 Log.e("OCR", "recognizeBitmap error: ${e.message}", e)
                 onResult(emptyList())
             }
         }
+    }
+
+    /** Стадия 1 режима AUTO: только рамки строк. Точный текст считается при нажатии на блок (refineLine). */
+    private fun runAuto(bitmap: Bitmap, onResult: (List<ScreenTextItem>) -> Unit) {
+        warmUp()
+        val items = kotlinx.coroutines.runBlocking(Dispatchers.Default) { scanLines(bitmap) }
+        if (items.isNotEmpty()) onResult(items) else runMlKitWithFallback(bitmap, onResult = onResult)
     }
 
     private fun runMlKit(bitmap: Bitmap, engineTag: String, onResult: (List<ScreenTextItem>) -> Unit) {
@@ -1190,12 +711,7 @@ class ScreenOcrHelper(private val context: Context? = null) {
                         val rawText = line.text.trim()
                         val box = line.boundingBox
                         if (rawText.isNotEmpty() && box != null) {
-                            val restored = if (!CyrillicVisualRestorer.hasCyrillic(rawText) && CyrillicVisualRestorer.isLikelyVisualCyrillic(rawText)) {
-                                CyrillicVisualRestorer.restoreCyrillic(rawText)
-                            } else {
-                                rawText
-                            }
-                            val cleanedText = OcrTextPostProcessor.cleanOcrText(restored)
+                            val cleanedText = rawText
                             items.add(ScreenTextItem(id = "item_${counter++}", text = cleanedText, boundingBox = box, engineTag = engineTag))
                         }
                     }
@@ -1220,12 +736,7 @@ class ScreenOcrHelper(private val context: Context? = null) {
                         val rawText = line.text.trim()
                         val box = line.boundingBox
                         if (rawText.isNotEmpty() && box != null) {
-                            val restored = if (!CyrillicVisualRestorer.hasCyrillic(rawText) && CyrillicVisualRestorer.isLikelyVisualCyrillic(rawText)) {
-                                CyrillicVisualRestorer.restoreCyrillic(rawText)
-                            } else {
-                                rawText
-                            }
-                            val cleanedText = OcrTextPostProcessor.cleanOcrText(restored)
+                            val cleanedText = rawText
                             items.add(ScreenTextItem(id = "paddle_${counter++}", text = cleanedText, boundingBox = box, engineTag = engineTag))
                         }
                     }
@@ -1250,12 +761,17 @@ class ScreenOcrHelper(private val context: Context? = null) {
     }
 
     private fun runTesseract(bitmap: Bitmap, engineTag: String, allowFallback: Boolean = false, onResult: (List<ScreenTextItem>) -> Unit) {
+        synchronized(tessLock) { runTesseractLocked(bitmap, engineTag, allowFallback, onResult) }
+    }
+
+    private fun runTesseractLocked(bitmap: Bitmap, engineTag: String, allowFallback: Boolean, onResult: (List<ScreenTextItem>) -> Unit) {
         val ctx = context
         if (ctx != null) {
             val isReady = initTesseract(ctx)
             if (isReady && tessApi != null) {
                 try {
                     val api = tessApi!!
+                    api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
                     api.setImage(bitmap)
                     val recognizedText = api.utF8Text
 
@@ -1268,7 +784,7 @@ class ScreenOcrHelper(private val context: Context? = null) {
                             val lineText = iterator.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE)
                             val rectArray = iterator.getBoundingBox(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE)
                             if (!lineText.isNullOrBlank() && rectArray != null && rectArray.size >= 4) {
-                                val cleaned = OcrTextPostProcessor.cleanOcrText(lineText.trim())
+                                val cleaned = lineText.trim()
                                 val box = Rect(rectArray[0], rectArray[1], rectArray[2], rectArray[3])
                                 items.add(ScreenTextItem(id = "tess_${count++}", text = cleaned, boundingBox = box, engineTag = engineTag))
                             }
@@ -1284,7 +800,7 @@ class ScreenOcrHelper(private val context: Context? = null) {
                     } else if (!recognizedText.isNullOrBlank()) {
                         val lines = recognizedText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
                         val fallbackItems = lines.mapIndexed { idx, lineText ->
-                            val cleaned = OcrTextPostProcessor.cleanOcrText(lineText)
+                            val cleaned = lineText
                             val top = (bitmap.height * (idx + 1) / (lines.size + 1)) - 20
                             val bottom = top + 40
                             ScreenTextItem(
@@ -1309,7 +825,9 @@ class ScreenOcrHelper(private val context: Context? = null) {
 
         if (allowFallback) {
             Log.d("OCR", "Falling back to ML Kit because mode is AUTO")
-            runMlKit(bitmap, engineTag = "mlkit", onResult = onResult)
+            runMlKit(bitmap, engineTag = "mlkit") { items ->
+                onResult(items)
+            }
         } else {
             Log.w("OCR", "Tesseract failed or empty. No fallback because mode $engineTag was explicitly selected.")
             onResult(emptyList())

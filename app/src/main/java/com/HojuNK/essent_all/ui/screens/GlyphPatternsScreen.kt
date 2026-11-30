@@ -72,6 +72,10 @@ fun GlyphPatternsScreen(
     val scope = rememberCoroutineScope()
     val glyphActive by GlyphController.glyphActive.collectAsState()
 
+    LaunchedEffect(Unit) {
+        GlyphController.init(ctx)
+    }
+
     val useDark = com.HojuNK.essent_all.LocalUseDark.current
     val topBarBg = if (useDark) Color.Black else Color.White
     val textColor = if (useDark) Color.White else Color.Black
@@ -215,7 +219,7 @@ fun GlyphPatternsScreen(
                                     )
                                 }
                                 IconButton(onClick = {
-                                    GlyphController.toggleGlyph()
+                                    GlyphController.toggleGlyph(ctx)
                                 }) {
                                     Icon(
                                         Icons.Default.Lightbulb,
@@ -443,7 +447,7 @@ fun GlyphPatternsScreen(
                                             scope.launch { Config.deleteGlyphPattern(ctx, pattern.id) }
                                         },
                                         onPlay = {
-                                            GlyphController.playGlyphPattern(pattern)
+                                            GlyphController.playGlyphPattern(pattern, ctx)
                                         }
                                     )
                                 }

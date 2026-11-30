@@ -147,7 +147,6 @@ fun AdvancedColorPickerDialog(
                         modifier = Modifier.background(Color.Black).padding(2.dp),
                         verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
-                        // Grayscale row (16 steps from White to Black)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(0.dp)
@@ -170,7 +169,6 @@ fun AdvancedColorPickerDialog(
                             }
                         }
 
-                        // Color grid: 8 rows x 16 columns
                         val rows = 8
                         val cols = 16
                         for (r in 0 until rows) {
@@ -858,30 +856,14 @@ fun NotesEditor(
         }
     }
 
-    var isEditingMode by remember { mutableStateOf(isCreatingNew) }
-    var activeNoteBlocks by remember { mutableStateOf<List<NoteBlockItem>>(listOf(NoteBlockItem.TextBlock())) }
-    var focusedBlockIndex by remember { mutableIntStateOf(0) }
-    var lastSelectedRange by remember { mutableStateOf(TextRange.Zero) }
+    var isEditingMode by remember(noteItem?.id, isCreatingNew) { mutableStateOf(isCreatingNew) }
+    val editorState = remember(noteItem?.id) { NoteEditorState() }
 
-    LaunchedEffect(noteItem, isCreatingNew) {
+    LaunchedEffect(noteItem?.id, noteItem?.content) {
         if (noteItem != null) {
-            activeNoteBlocks = parseNoteContentToBlocks(noteItem.content)
-            focusedBlockIndex = 0
-            isEditingMode = false
+            editorState.loadContent(noteItem.content)
         } else if (isCreatingNew) {
-            activeNoteBlocks = listOf(NoteBlockItem.TextBlock())
-            focusedBlockIndex = 0
-            isEditingMode = true
-        }
-    }
-
-    LaunchedEffect(activeNoteBlocks) {
-        if (!isCreatingNew && noteItem != null) {
-            val finalContent = buildContentFromBlocks(activeNoteBlocks)
-            if (finalContent.isNotBlank()) {
-                val updated = noteItem.copy(content = finalContent)
-                ClipboardHistoryManager.updateItem(context, updated)
-            }
+            editorState.loadContent("")
         }
     }
 
@@ -897,29 +879,14 @@ fun NotesEditor(
     val cardBg = if (useDark) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
     val borderColor = if (useDark) Color(0xFF333333) else Color.LightGray
 
-    val yellowColor = Color(0xFFD700)
-    val grayBorder = borderColor
-
-    var activeColor by remember { mutableStateOf<Color>(Color(0xFFFF3B30)) }
-    var showColorPalette by remember { mutableStateOf(false) }
-    var showStructureMenu by remember { mutableStateOf(false) }
-    var activeStructureType by remember { mutableStateOf(StructureType.BULLET) }
-    var showSizeMenu by remember { mutableStateOf(false) }
-    var currentSizeOffset by remember { mutableIntStateOf(0) }
-    var showFontMenu by remember { mutableStateOf(false) }
-    var activeFontName by remember { mutableStateOf("system") }
-    var showAdvancedColorPicker by remember { mutableStateOf(false) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showCanvasDialog by remember { mutableStateOf(false) }
     var zoomImagePath by remember { mutableStateOf<String?>(null) }
     var activeControlsBlockId by remember { mutableStateOf<String?>(null) }
     var fullScreenViewerIndex by remember { mutableIntStateOf(-1) }
 
-    var undoStack by remember { mutableStateOf(listOf<List<NoteBlockItem>>()) }
-    var redoStack by remember { mutableStateOf(listOf<List<NoteBlockItem>>()) }
-
     fun performFinalSave(convertIsNote: Boolean, onComplete: () -> Unit) {
-        val finalContent = buildContentFromBlocks(activeNoteBlocks)
+        val finalContent = editorState.buildContent()
         if (finalContent.isNotBlank()) {
             savedOriginalContent = finalContent
             currentIsNote = convertIsNote
@@ -946,22 +913,7 @@ fun NotesEditor(
             onComplete()
             return
         }
-
-        val currentContent = buildContentFromBlocks(activeNoteBlocks)
-        val hasContentChanged = noteItem != null && currentContent != savedOriginalContent
-        val isFromClipboard = noteItem != null && !currentIsNote
-
-        if (isFromClipboard && hasContentChanged) {
-            if (ClipboardConvertPreferences.getDontAsk(context)) {
-                val shouldConvert = ClipboardConvertPreferences.getAlwaysConvert(context)
-                performFinalSave(shouldConvert, onComplete)
-            } else {
-                pendingExitAction = onComplete
-                showConvertDialog = true
-            }
-        } else {
-            performFinalSave(currentIsNote, onComplete)
-        }
+        performFinalSave(convertIsNote = true, onComplete = onComplete)
     }
 
     val saveCurrentNote = {
@@ -972,34 +924,10 @@ fun NotesEditor(
         contract = GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            val savedPath = copyUriToInternalStorage(context, uri, isClipboard = false)
+            val savedPath = editorState.insertImageFromUri(context, uri, isClipboard = false)
             if (savedPath != null) {
-                activeNoteBlocks = activeNoteBlocks + NoteBlockItem.ImageBlock(path = savedPath)
                 Toast.makeText(context, "Фото добавлено", Toast.LENGTH_SHORT).show()
             }
-        }
-    }
-
-    fun pushUndoState() {
-        undoStack = (undoStack + listOf(activeNoteBlocks)).takeLast(30)
-        redoStack = emptyList()
-    }
-
-    fun undo() {
-        if (undoStack.isNotEmpty()) {
-            val previous = undoStack.last()
-            redoStack = (redoStack + listOf(activeNoteBlocks)).takeLast(30)
-            undoStack = undoStack.dropLast(1)
-            activeNoteBlocks = previous
-        }
-    }
-
-    fun redo() {
-        if (redoStack.isNotEmpty()) {
-            val next = redoStack.last()
-            undoStack = (undoStack + listOf(activeNoteBlocks)).takeLast(30)
-            redoStack = redoStack.dropLast(1)
-            activeNoteBlocks = next
         }
     }
 
@@ -1095,7 +1023,10 @@ fun NotesEditor(
                             }
                         }
                     } else if (noteItem != null) {
-                        IconButton(onClick = { isEditingMode = true }) {
+                        IconButton(onClick = {
+                            editorState.loadContent(noteItem.content)
+                            isEditingMode = true
+                        }) {
                             Surface(
                                 shape = CircleShape,
                                 color = Color(0xFF333333),
@@ -1117,412 +1048,17 @@ fun NotesEditor(
         },
         bottomBar = {
             if (isEditingMode || isCreatingNew) {
-                Surface(
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    color = Color(0xFF222222),
-                    border = BorderStroke(1.dp, Color(0xFF333333)),
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .imePadding()
+                        .padding(8.dp)
                 ) {
-                    val activeTargetBlock = activeNoteBlocks.getOrNull(getSafeTargetBlockIndex(focusedBlockIndex, activeNoteBlocks))
-                    val activeTfv = (activeTargetBlock as? NoteBlockItem.TextBlock)?.textFieldValue ?: TextFieldValue("")
-                    val isColorActive = remember(activeTfv) { isFormatActive(activeTfv, FormatType.COLOR) }
-                    val isItalicActive = remember(activeTfv) { isFormatActive(activeTfv, FormatType.ITALIC) }
-                    val isBoldActive = remember(activeTfv) { isFormatActive(activeTfv, FormatType.BOLD) }
-                    val isUnderlineActive = remember(activeTfv) { isFormatActive(activeTfv, FormatType.UNDERLINE) }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        if (showAdvancedColorPicker) {
-                            AdvancedColorPickerDialog(
-                                onDismiss = { showAdvancedColorPicker = false },
-                                onSelectColor = { color ->
-                                    pushUndoState()
-                                    activeColor = color
-                                    val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                    val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                    if (targetBlock is NoteBlockItem.TextBlock) {
-                                        val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.COLOR, color)
-                                        val mutable = activeNoteBlocks.toMutableList()
-                                        mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
-                                        activeNoteBlocks = mutable
-                                    }
-                                    showAdvancedColorPicker = false
-                                    showColorPalette = false
-                                }
-                            )
-                        }
-
-                        if (showColorPalette) {
-                            ColorPaletteBar(
-                                palette = defaultColorPalette,
-                                activeColor = activeColor,
-                                onSelectColor = { paletteItem ->
-                                    if (paletteItem.isClear) {
-                                        pushUndoState()
-                                        val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                        val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                        if (targetBlock is NoteBlockItem.TextBlock) {
-                                            val currentTfv = targetBlock.textFieldValue
-                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.CLEAR, Color.Unspecified)
-                                            val mutable = activeNoteBlocks.toMutableList()
-                                            mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
-                                            activeNoteBlocks = mutable
-                                        }
-                                        showColorPalette = false
-                                    } else {
-                                        pushUndoState()
-                                        val newColor = paletteItem.color
-                                        activeColor = newColor
-                                        val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                        val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                        if (targetBlock is NoteBlockItem.TextBlock) {
-                                            val currentTfv = targetBlock.textFieldValue
-                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.COLOR, newColor)
-                                            val mutable = activeNoteBlocks.toMutableList()
-                                            mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
-                                            activeNoteBlocks = mutable
-                                        }
-                                        showColorPalette = false
-                                    }
-                                },
-                                onOpenAdvancedPalette = {
-                                    showAdvancedColorPicker = true
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                        }
-
-                        if (showStructureMenu) {
-                            StructureSelectionBar(
-                                activeType = activeStructureType,
-                                onSelectType = { selectedType ->
-                                    pushUndoState()
-                                    activeStructureType = selectedType
-                                    val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                    val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                    if (targetBlock is NoteBlockItem.TextBlock) {
-                                        val currentTfv = targetBlock.textFieldValue
-                                        val newTfv = applyStructureToTextBlock(currentTfv, selectedType, currentTfv.selection.start, currentTfv.selection.end)
-                                        val mutable = activeNoteBlocks.toMutableList()
-                                        mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = newTfv)
-                                        activeNoteBlocks = mutable
-                                    }
-                                    showStructureMenu = false
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                        }
-
-                        if (showSizeMenu) {
-                            SizeSliderBar(
-                                currentSizeOffset = currentSizeOffset,
-                                onSizeChanged = { newOffset ->
-                                    pushUndoState()
-                                    currentSizeOffset = newOffset
-                                    val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                    val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                    if (targetBlock is NoteBlockItem.TextBlock) {
-                                        val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.SIZE, sizeOffset = newOffset)
-                                        val mutable = activeNoteBlocks.toMutableList()
-                                        mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
-                                        activeNoteBlocks = mutable
-                                    }
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                        }
-
-                        if (showFontMenu) {
-                            FontSelectionBar(
-                                activeFont = activeFontName,
-                                onSelectFont = { fontItem ->
-                                    pushUndoState()
-                                    activeFontName = fontItem.id
-                                    val fontFamily = fontItem.fontFamily
-                                    val targetBlockIndex = getSafeTargetBlockIndex(focusedBlockIndex, activeNoteBlocks)
-                                    if (targetBlockIndex >= 0) {
-                                        val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                        if (targetBlock is NoteBlockItem.TextBlock) {
-                                            val currentTfv = targetBlock.textFieldValue
-                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.FONT, fontFamilyValue = fontFamily)
-                                            val mutable = activeNoteBlocks.toMutableList()
-                                            mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
-                                            activeNoteBlocks = mutable
-                                        }
-                                    }
-                                    showFontMenu = false
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Кнопка + (Вложения)
-                            Surface(
-                                onClick = { showAttachmentMenu = true },
-                                shape = CircleShape,
-                                color = Color.White,
-                                modifier = Modifier.size(42.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Add, "Attachment", tint = Color.Black, modifier = Modifier.size(26.dp))
-                                }
-                            }
-
-                            Surface(
-                                onClick = { undo() },
-                                shape = CircleShape,
-                                color = Color(0xFF333333),
-                                enabled = undoStack.isNotEmpty(),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (undoStack.isNotEmpty()) Color.White else Color.Gray, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            Surface(
-                                onClick = { redo() },
-                                shape = CircleShape,
-                                color = Color(0xFF333333),
-                                enabled = redoStack.isNotEmpty(),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = if (redoStack.isNotEmpty()) Color.White else Color.Gray, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            Surface(
-                                modifier = Modifier.size(40.dp).combinedClickable(
-                                    onClick = {
-                                        pushUndoState()
-                                        val colorToApply = if (activeColor == Color.Unspecified) Color(0xFFFF3B30) else activeColor
-                                        val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                        val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                        if (targetBlock is NoteBlockItem.TextBlock) {
-                                            val currentTfv = targetBlock.textFieldValue
-                                            val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.COLOR, colorToApply)
-                                            val mutable = activeNoteBlocks.toMutableList()
-                                            mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
-                                            activeNoteBlocks = mutable
-                                        }
-                                    },
-                                    onLongClick = {
-                                        showColorPalette = !showColorPalette
-                                        showStructureMenu = false
-                                    }
-                                ),
-                                shape = CircleShape,
-                                color = if (isColorActive || showColorPalette) Color.White else Color(0xFF333333)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.FormatColorText, "Text Color", tint = if (isColorActive || showColorPalette) Color.Black else if (activeColor != Color.Unspecified) activeColor else Color.White, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            Surface(
-                                onClick = {
-                                    pushUndoState()
-                                    val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                    val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                    if (targetBlock is NoteBlockItem.TextBlock) {
-                                        val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.ITALIC)
-                                        val mutable = activeNoteBlocks.toMutableList()
-                                        mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
-                                        activeNoteBlocks = mutable
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = if (isItalicActive) Color.White else Color(0xFF333333),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.FormatItalic, "Italic", tint = if (isItalicActive) Color.Black else Color.White, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            Surface(
-                                onClick = {
-                                    pushUndoState()
-                                    val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                    val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                    if (targetBlock is NoteBlockItem.TextBlock) {
-                                        val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.BOLD)
-                                        val mutable = activeNoteBlocks.toMutableList()
-                                        mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
-                                        activeNoteBlocks = mutable
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = if (isBoldActive) Color.White else Color(0xFF333333),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.FormatBold, "Bold", tint = if (isBoldActive) Color.Black else Color.White, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            Surface(
-                                onClick = {
-                                    pushUndoState()
-                                    val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                    val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                    if (targetBlock is NoteBlockItem.TextBlock) {
-                                        val currentTfv = targetBlock.textFieldValue
-                                        val newAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.UNDERLINE)
-                                        val mutable = activeNoteBlocks.toMutableList()
-                                        mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = newAnnotated))
-                                        activeNoteBlocks = mutable
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = if (isUnderlineActive) Color.White else Color(0xFF333333),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.FormatUnderlined, "Underline", tint = if (isUnderlineActive) Color.Black else Color.White, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            // Кнопка Структурного форматирования (списки/маркеры/флажки)
-                            Surface(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .combinedClickable(
-                                        onClick = {
-                                            pushUndoState()
-                                            val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                            val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                            if (targetBlock is NoteBlockItem.TextBlock) {
-                                                val currentTfv = targetBlock.textFieldValue
-                                                val newTfv = applyStructureToTextBlock(currentTfv, activeStructureType, currentTfv.selection.start, currentTfv.selection.end)
-                                                val mutable = activeNoteBlocks.toMutableList()
-                                                mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = newTfv)
-                                                activeNoteBlocks = mutable
-                                            }
-                                        },
-                                        onLongClick = {
-                                            showStructureMenu = !showStructureMenu
-                                            showColorPalette = false
-                                        }
-                                    ),
-                                shape = CircleShape,
-                                color = if (showStructureMenu) yellowColor else Color(0xFF333333)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = when (activeStructureType) {
-                                            StructureType.BULLET -> Icons.AutoMirrored.Filled.FormatListBulleted
-                                            StructureType.NUMBER -> Icons.Default.FormatListNumbered
-                                            StructureType.CHECKBOX -> Icons.Default.Checklist
-                                        },
-                                        contentDescription = "Structural Formatting",
-                                        tint = if (showStructureMenu) Color.Black else Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            // Size Button
-                            Surface(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .combinedClickable(
-                                        onClick = {
-                                            pushUndoState()
-                                            showSizeMenu = !showSizeMenu
-                                            showFontMenu = false
-                                            showStructureMenu = false
-                                            showColorPalette = false
-                                        },
-                                        onLongClick = {
-                                            showSizeMenu = !showSizeMenu
-                                            showFontMenu = false
-                                            showStructureMenu = false
-                                            showColorPalette = false
-                                        }
-                                    ),
-                                shape = CircleShape,
-                                color = if (showSizeMenu) yellowColor else Color(0xFF333333)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.FormatSize,
-                                        contentDescription = "Text Size",
-                                        tint = if (showSizeMenu) Color.Black else Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            // Font Button
-                            Surface(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .combinedClickable(
-                                        onClick = {
-                                            pushUndoState()
-                                            showFontMenu = !showFontMenu
-                                            showSizeMenu = false
-                                            showStructureMenu = false
-                                            showColorPalette = false
-                                        },
-                                        onLongClick = {
-                                            showFontMenu = !showFontMenu
-                                            showSizeMenu = false
-                                            showStructureMenu = false
-                                            showColorPalette = false
-                                        }
-                                    ),
-                                shape = CircleShape,
-                                color = if (showFontMenu) yellowColor else Color(0xFF333333)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.TextFields,
-                                        contentDescription = "Font Family",
-                                        tint = if (showFontMenu) Color.Black else Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            // Кнопка Очистить формат (Ластик) - Последняя в списке
-                            Surface(
-                                onClick = {
-                                    pushUndoState()
-                                    val targetBlockIndex = focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1)
-                                    val targetBlock = activeNoteBlocks.getOrNull(targetBlockIndex)
-                                    if (targetBlock is NoteBlockItem.TextBlock) {
-                                        val currentTfv = targetBlock.textFieldValue
-                                        val cleanedAnnotated = applyStyleToNotesString(currentTfv.annotatedString, currentTfv.selection.start, currentTfv.selection.end, FormatType.CLEAR)
-                                        val mutable = activeNoteBlocks.toMutableList()
-                                        mutable[targetBlockIndex] = targetBlock.copy(textFieldValue = currentTfv.copy(annotatedString = cleanedAnnotated))
-                                        activeNoteBlocks = mutable
-                                        Toast.makeText(context, "Формат сброшен", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = Color(0xFF333333),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.CleaningServices, "Clear Format", tint = Color.White, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                        }
-                    }
+                    NoteFormattingToolbar(
+                        state = editorState,
+                        onPickImage = { photoPickerLauncher.launch("image/*") }
+                    )
                 }
             }
         }
@@ -1531,18 +1067,18 @@ fun NotesEditor(
         val bottomPadding = paddingValues.calculateBottomPadding()
 
         val imeBottomPadding = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-        LaunchedEffect(focusedBlockIndex, imeBottomPadding > 0.dp) {
-            if (isEditingMode && imeBottomPadding > 0.dp && activeNoteBlocks.isNotEmpty()) {
+        LaunchedEffect(editorState.focusedBlockIndex, imeBottomPadding > 0.dp) {
+            if (isEditingMode && imeBottomPadding > 0.dp && editorState.blocks.isNotEmpty()) {
                 delay(120)
-                listState.animateScrollToItem(focusedBlockIndex.coerceIn(0, activeNoteBlocks.size - 1))
+                listState.animateScrollToItem(editorState.focusedBlockIndex.coerceIn(0, editorState.blocks.size - 1))
             }
         }
 
         Box(
             modifier = Modifier.fillMaxSize()
         ) {
-            val renderGroups = remember(activeNoteBlocks) { groupBlocksForRendering(activeNoteBlocks) }
-            val allImageBlocks = remember(activeNoteBlocks) { activeNoteBlocks.filterIsInstance<NoteBlockItem.ImageBlock>() }
+            val renderGroups = remember(editorState.blocks) { groupBlocksForRendering(editorState.blocks) }
+            val allImageBlocks = remember(editorState.blocks) { editorState.blocks.filterIsInstance<NoteBlockItem.ImageBlock>() }
 
             LazyColumn(
                 state = listState,
@@ -1569,44 +1105,34 @@ fun NotesEditor(
                                     RichAndroidTextField(
                                         textFieldValue = block.textFieldValue,
                                         onValueChange = { newTfv ->
-                                            val finalTfv = processTextChange(block.textFieldValue, newTfv)
-                                            val mutable = activeNoteBlocks.toMutableList()
-                                            mutable[idx] = block.copy(textFieldValue = finalTfv)
-                                            activeNoteBlocks = mutable
+                                            editorState.updateTextBlock(idx, newTfv)
                                         },
                                         onSelectionChanged = { range ->
-                                            lastSelectedRange = range
+                                            editorState.updateTextBlockSelection(idx, range)
                                         },
                                         onFocused = {
-                                            focusedBlockIndex = idx
-                                            lastSelectedRange = block.textFieldValue.selection
+                                            editorState.focusedBlockIndex = idx
                                         },
                                         readOnly = !isEditingMode,
                                         onImageReceived = { uri ->
-                                            val path = copyUriToInternalStorage(context, uri, isClipboard = true)
-                                            if (path != null) {
-                                                val mutable = activeNoteBlocks.toMutableList()
-                                                mutable.add(idx + 1, NoteBlockItem.ImageBlock(path = path))
-                                                activeNoteBlocks = mutable
-                                                Toast.makeText(context, "Фото вставлено из клавиатуры", Toast.LENGTH_SHORT).show()
-                                            }
+                                            editorState.insertImageFromUri(context, uri, targetIndex = idx, isClipboard = true)
+                                            Toast.makeText(context, "Фото вставлено", Toast.LENGTH_SHORT).show()
                                         },
                                         onClick = {
                                             if (!isEditingMode) {
+                                                if (noteItem != null) {
+                                                    editorState.loadContent(noteItem.content)
+                                                }
                                                 isEditingMode = true
                                             }
                                         },
                                         onToggleCheckboxAtLine = { lineIdx ->
-                                            pushUndoState()
-                                            val newTfv = toggleCheckboxAtLine(block.textFieldValue, lineIdx)
-                                            if (newTfv !== block.textFieldValue) {
-                                                val mutable = activeNoteBlocks.toMutableList()
-                                                mutable[idx] = block.copy(textFieldValue = newTfv)
-                                                activeNoteBlocks = mutable
-                                                val finalContent = buildContentFromBlocks(activeNoteBlocks)
-                                                if (noteItem != null) {
-                                                    ClipboardHistoryManager.updateItem(context, noteItem.copy(content = finalContent))
-                                                }
+                                            editorState.toggleCheckboxAtLine(idx, lineIdx)
+                                            if (noteItem != null) {
+                                                ClipboardHistoryManager.updateItem(
+                                                    context,
+                                                    noteItem.copy(content = editorState.buildContent())
+                                                )
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
@@ -1631,7 +1157,7 @@ fun NotesEditor(
                                             .aspectRatio(aspectRatio.coerceIn(0.5f, 3.0f))
                                             .clip(RoundedCornerShape(24.dp))
                                             .background(Color(0xFF1A1A1A))
-                                            .border(1.dp, grayBorder, RoundedCornerShape(24.dp))
+                                            .border(1.dp, borderColor, RoundedCornerShape(24.dp))
                                             .combinedClickable(
                                                 onClick = {
                                                     if (activeControlsBlockId != null) {
@@ -1673,37 +1199,9 @@ fun NotesEditor(
                                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                if (idx > 0) {
-                                                    IconButton(
-                                                        onClick = {
-                                                            val mutable = activeNoteBlocks.toMutableList()
-                                                            val item = mutable.removeAt(idx)
-                                                            mutable.add(idx - 1, item)
-                                                            activeNoteBlocks = mutable
-                                                        },
-                                                        modifier = Modifier.size(32.dp)
-                                                    ) {
-                                                        Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", tint = Color.White, modifier = Modifier.size(18.dp))
-                                                    }
-                                                }
-                                                if (idx < activeNoteBlocks.size - 1) {
-                                                    IconButton(
-                                                        onClick = {
-                                                            val mutable = activeNoteBlocks.toMutableList()
-                                                            val item = mutable.removeAt(idx)
-                                                            mutable.add(idx + 1, item)
-                                                            activeNoteBlocks = mutable
-                                                        },
-                                                        modifier = Modifier.size(32.dp)
-                                                    ) {
-                                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", tint = Color.White, modifier = Modifier.size(18.dp))
-                                                    }
-                                                }
                                                 IconButton(
                                                     onClick = {
-                                                        val mutable = activeNoteBlocks.toMutableList()
-                                                        mutable[idx] = block.copy(isThumbnail = true)
-                                                        activeNoteBlocks = mutable
+                                                        editorState.toggleThumbnail(idx)
                                                         activeControlsBlockId = null
                                                     },
                                                     modifier = Modifier.size(32.dp)
@@ -1712,9 +1210,7 @@ fun NotesEditor(
                                                 }
                                                 IconButton(
                                                     onClick = {
-                                                        val mutable = activeNoteBlocks.toMutableList()
-                                                        mutable.removeAt(idx)
-                                                        activeNoteBlocks = mutable
+                                                        editorState.removeBlock(idx)
                                                         activeControlsBlockId = null
                                                     },
                                                     modifier = Modifier.size(32.dp)
@@ -1739,7 +1235,7 @@ fun NotesEditor(
                                             .aspectRatio(1f)
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(Color(0xFF1A1A1A))
-                                            .border(1.dp, grayBorder, RoundedCornerShape(12.dp))
+                                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                                             .combinedClickable(
                                                 onClick = {
                                                     if (activeControlsBlockId != null) {
@@ -1779,49 +1275,20 @@ fun NotesEditor(
                                                     .background(Color.Black.copy(alpha = 0.85f)),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Column(
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.SpaceEvenly
+                                                Row(
+                                                    horizontalArrangement = Arrangement.SpaceEvenly
                                                 ) {
-                                                    Row {
-                                                        if (idx > 0) {
-                                                            IconButton(onClick = {
-                                                                val mutable = activeNoteBlocks.toMutableList()
-                                                                val item = mutable.removeAt(idx)
-                                                                mutable.add(idx - 1, item)
-                                                                activeNoteBlocks = mutable
-                                                            }, modifier = Modifier.size(28.dp)) {
-                                                                Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                                            }
-                                                        }
-                                                        if (idx < activeNoteBlocks.size - 1) {
-                                                            IconButton(onClick = {
-                                                                val mutable = activeNoteBlocks.toMutableList()
-                                                                val item = mutable.removeAt(idx)
-                                                                mutable.add(idx + 1, item)
-                                                                activeNoteBlocks = mutable
-                                                            }, modifier = Modifier.size(28.dp)) {
-                                                                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                                            }
-                                                        }
+                                                    IconButton(onClick = {
+                                                        editorState.toggleThumbnail(idx)
+                                                        activeControlsBlockId = null
+                                                    }, modifier = Modifier.size(28.dp)) {
+                                                        Icon(Icons.Default.AspectRatio, "Large", tint = Color.White, modifier = Modifier.size(16.dp))
                                                     }
-                                                    Row {
-                                                        IconButton(onClick = {
-                                                            val mutable = activeNoteBlocks.toMutableList()
-                                                            mutable[idx] = block.copy(isThumbnail = false)
-                                                            activeNoteBlocks = mutable
-                                                            activeControlsBlockId = null
-                                                        }, modifier = Modifier.size(28.dp)) {
-                                                            Icon(Icons.Default.AspectRatio, "Large", tint = Color.White, modifier = Modifier.size(16.dp))
-                                                        }
-                                                        IconButton(onClick = {
-                                                            val mutable = activeNoteBlocks.toMutableList()
-                                                            mutable.removeAt(idx)
-                                                            activeNoteBlocks = mutable
-                                                            activeControlsBlockId = null
-                                                        }, modifier = Modifier.size(28.dp)) {
-                                                            Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF5555), modifier = Modifier.size(16.dp))
-                                                        }
+                                                    IconButton(onClick = {
+                                                        editorState.removeBlock(idx)
+                                                        activeControlsBlockId = null
+                                                    }, modifier = Modifier.size(28.dp)) {
+                                                        Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF5555), modifier = Modifier.size(16.dp))
                                                     }
                                                 }
                                             }
@@ -1839,7 +1306,6 @@ fun NotesEditor(
         }
     }
 
-    // Всплывающее меню вложений
     if (showAttachmentMenu) {
         ModalBottomSheet(
             onDismissRequest = { showAttachmentMenu = false },
@@ -1860,8 +1326,7 @@ fun NotesEditor(
                     leadingContent = { Icon(Icons.Default.CropSquare, contentDescription = null, tint = Color.White) },
                     modifier = Modifier.clickable {
                         showAttachmentMenu = false
-                        activeNoteBlocks = activeNoteBlocks + NoteBlockItem.TextBlock()
-                        Toast.makeText(context, "Текстовая область добавлена", Toast.LENGTH_SHORT).show()
+                        editorState.insertImageFromPath("", isThumbnail = false)
                     }
                 )
                 ListItem(
@@ -1880,43 +1345,25 @@ fun NotesEditor(
                         showCanvasDialog = true
                     }
                 )
-                ListItem(
-                    headlineContent = { Text("Голосовое", color = Color.White) },
-                    leadingContent = { Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White) },
-                    modifier = Modifier.clickable {
-                        showAttachmentMenu = false
-                        Toast.makeText(context, "Функция в разработке", Toast.LENGTH_SHORT).show()
-                    }
-                )
-                ListItem(
-                    headlineContent = { Text("Файл", color = Color.White) },
-                    leadingContent = { Icon(Icons.Default.AttachFile, contentDescription = null, tint = Color.White) },
-                    modifier = Modifier.clickable {
-                        showAttachmentMenu = false
-                        Toast.makeText(context, "Функция в разработке", Toast.LENGTH_SHORT).show()
-                    }
-                )
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
 
-    // Экран рисования (Холст)
     if (showCanvasDialog) {
         DrawingCanvasDialog(
             onDismiss = { showCanvasDialog = false },
             onSaveImage = { bitmap ->
                 val savedPath = saveBitmapToInternalStorage(context, bitmap)
-                activeNoteBlocks = activeNoteBlocks + NoteBlockItem.ImageBlock(path = savedPath)
+                editorState.insertImageFromPath(savedPath)
                 showCanvasDialog = false
                 Toast.makeText(context, "Рисунок добавлен", Toast.LENGTH_SHORT).show()
             }
         )
     }
 
-    // Полноэкранный просмотрщик изображений с пролистыванием и приближением
     if (fullScreenViewerIndex >= 0) {
-        val allImages = activeNoteBlocks.filterIsInstance<NoteBlockItem.ImageBlock>()
+        val allImages = editorState.blocks.filterIsInstance<NoteBlockItem.ImageBlock>()
         ImageZoomViewerDialog(
             imagePaths = allImages.map { it.path },
             initialIndex = fullScreenViewerIndex,

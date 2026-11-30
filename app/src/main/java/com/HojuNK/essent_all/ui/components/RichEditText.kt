@@ -77,4 +77,30 @@ class RichEditText @JvmOverloads constructor(
 
         return InputConnectionCompat.createWrapper(ic, editorInfo, callback)
     }
+
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            val clip = clipboard?.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                for (i in 0 until clip.itemCount) {
+                    val item = clip.getItemAt(i)
+                    val uri = item.uri
+                    if (uri != null) {
+                        val mimeType = context.contentResolver.getType(uri) ?: ""
+                        val uriString = uri.toString().lowercase()
+                        if (mimeType.startsWith("image/") ||
+                            uriString.endsWith(".png") || uriString.endsWith(".jpg") ||
+                            uriString.endsWith(".jpeg") || uriString.endsWith(".webp") ||
+                            uriString.endsWith(".gif") || uriString.contains("image")
+                        ) {
+                            onImageReceived?.invoke(uri)
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return super.onTextContextMenuItem(id)
+    }
 }

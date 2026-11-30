@@ -1221,15 +1221,22 @@ fun annotatedStringToSpannable(annotatedString: AnnotatedString, context: Contex
 
         if (style.fontFamily != null) {
             val fontId = FontManager.getFontIdByFamily(style.fontFamily, context)
-            val typeface = when (fontId) {
+            val baseTypeface = when (fontId) {
                 "monospace" -> Typeface.MONOSPACE
                 "ndot55" -> try { ResourcesCompat.getFont(context, R.font.ndot55) } catch (_: Exception) { Typeface.MONOSPACE }
                 "ndot57caps_regular" -> try { ResourcesCompat.getFont(context, R.font.ndot57caps_regular) } catch (_: Exception) { Typeface.MONOSPACE }
                 "ndot77jpextended" -> try { ResourcesCompat.getFont(context, R.font.ndot77jpextended) } catch (_: Exception) { Typeface.MONOSPACE }
-                else -> null
+                else -> Typeface.DEFAULT
             }
-            if (typeface != null) {
-                ssb.setSpan(TypefaceSpan(typeface), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (baseTypeface != null) {
+                val styleInt = when {
+                    (style.fontWeight == FontWeight.Bold || (style.fontWeight?.weight ?: 400) >= 700) && style.fontStyle == FontStyle.Italic -> Typeface.BOLD_ITALIC
+                    style.fontWeight == FontWeight.Bold || (style.fontWeight?.weight ?: 400) >= 700 -> Typeface.BOLD
+                    style.fontStyle == FontStyle.Italic -> Typeface.ITALIC
+                    else -> Typeface.NORMAL
+                }
+                val finalTypeface = android.graphics.Typeface.create(baseTypeface, styleInt)
+                ssb.setSpan(TypefaceSpan(finalTypeface), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
     }
@@ -1258,6 +1265,8 @@ fun RichAndroidTextField(
         Box(modifier = Modifier.padding(16.dp)) {
             var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
             var isUserEditing by remember { mutableStateOf(false) }
+            var isProgrammaticSetText by remember { mutableStateOf(false) }
+            var lastReadOnly by remember { mutableStateOf(readOnly) }
             var lastAnnotatedString by remember { mutableStateOf(textFieldValue.annotatedString) }
 
             val content = @Composable {
@@ -1298,16 +1307,24 @@ fun RichAndroidTextField(
                             .onFocusChanged { if (it.isFocused) onFocused() },
                         factory = { ctx ->
                             RichEditText(ctx).apply {
+                                if (readOnly) {
+                                    keyListener = null
+                                    setTextIsSelectable(true)
+                                } else {
+                                    keyListener = android.text.method.TextKeyListener.getInstance()
+                                    isFocusable = true
+                                    isFocusableInTouchMode = true
+                                }
                                 val spannable = annotatedStringToSpannable(textFieldValue.annotatedString, ctx)
+                                isProgrammaticSetText = true
                                 setText(spannable)
+                                isProgrammaticSetText = false
                                 setHint(placeholder.ifEmpty { "Нажмите, чтобы начать редактирование..." })
                                 setTextColor(android.graphics.Color.WHITE)
                                 setHintTextColor(android.graphics.Color.GRAY)
                                 background = null
                                 textSize = 15f
                                 setPadding(0, 0, 0, 0)
-                                isFocusable = !readOnly
-                                isFocusableInTouchMode = !readOnly
                                 this.onImageReceived = { uri ->
                                     onImageReceived?.invoke(uri)
                                 }
@@ -1319,6 +1336,7 @@ fun RichAndroidTextField(
                                 addTextChangedListener(object : android.text.TextWatcher {
                                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                                        if (readOnly || isProgrammaticSetText) return
                                         val newStr = s?.toString() ?: ""
                                         if (newStr != textFieldValue.text) {
                                             isUserEditing = true
@@ -1336,8 +1354,19 @@ fun RichAndroidTextField(
                             }
                         },
                         update = { view ->
-                            view.isFocusable = !readOnly
-                            view.isFocusableInTouchMode = !readOnly
+                            val readOnlyChanged = lastReadOnly != readOnly
+                            if (readOnlyChanged) {
+                                lastReadOnly = readOnly
+                                if (readOnly) {
+                                    view.keyListener = null
+                                    view.setTextIsSelectable(true)
+                                } else {
+                                    view.setTextIsSelectable(false)
+                                    view.keyListener = android.text.method.TextKeyListener.getInstance()
+                                    view.isFocusable = true
+                                    view.isFocusableInTouchMode = true
+                                }
+                            }
 
                             if (isUserEditing) {
                                 lastAnnotatedString = textFieldValue.annotatedString
@@ -1346,11 +1375,12 @@ fun RichAndroidTextField(
                                 val spansChanged = textFieldValue.annotatedString != lastAnnotatedString
                                 val externalTextChanged = view.text.toString() != textFieldValue.text
 
-                                if (spansChanged || externalTextChanged) {
+                                if (spansChanged || externalTextChanged || readOnlyChanged) {
                                     lastAnnotatedString = textFieldValue.annotatedString
                                     val spannable = annotatedStringToSpannable(textFieldValue.annotatedString, view.context)
                                     val selStart = textFieldValue.selection.start
                                     val selEnd = textFieldValue.selection.end
+                                    isProgrammaticSetText = true
                                     view.setText(spannable)
                                     if (selStart >= 0 && selEnd >= 0) {
                                         view.setSelection(
@@ -1358,6 +1388,7 @@ fun RichAndroidTextField(
                                             selEnd.coerceIn(0, spannable.length)
                                         )
                                     }
+                                    isProgrammaticSetText = false
                                 }
                             }
                         }

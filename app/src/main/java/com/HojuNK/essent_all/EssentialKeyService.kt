@@ -61,9 +61,17 @@ import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import com.HojuNK.essent_all.ui.components.ClipboardOverlayContent
 import com.HojuNK.essent_all.ui.components.ScreenSearchOverlayContent
+import com.HojuNK.essent_all.util.A11ySnapshot
+import com.HojuNK.essent_all.util.AccessibilityTextCollector
+import com.HojuNK.essent_all.util.OcrEngineMode
 import com.HojuNK.essent_all.util.ScreenOcrHelper
 import com.HojuNK.essent_all.util.ScreenTextItem
 import com.HojuNK.essent_all.util.EventIconDisplay
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.lifecycle.Lifecycle
 
 import androidx.lifecycle.LifecycleOwner
@@ -140,14 +148,14 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
 
     private var freezeOverlayView: View? = null
     private var isFreezeOverrideActive = false
-    
+
     private var currentPackage: String = ""
     private var previousPackage: String = ""
-    
+
     private var customPanelView: View? = null
     private var dismissActivePanel: (() -> Unit)? = null
     private var activePanelSlot: TapSlot? = null
-    
+
     private fun getOverlayWindowType(): Int {
         return if (isAccessibilityConnected) {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
@@ -175,9 +183,25 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     private var lastClipHash: Int = 0
     private var lastTriggerTime: Long = 0L
 
+    private fun tryDirectClipboardRead(): Boolean {
+        return try {
+            val clip = clipboardManager.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                processClipboard()
+                true
+            } else {
+                false
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         Log.d(TAG, "clip changed listener fired")
-        readClipboardViaFocusWindow()
+        if (!tryDirectClipboardRead()) {
+            readClipboardViaFocusWindow()
+        }
     }
 
     private fun readClipboardViaFocusWindow() {
@@ -420,7 +444,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
         }
     }
 
-    private val resolveLongPress = Runnable { 
+    private val resolveLongPress = Runnable {
         tapCount = 0
         serviceScope.launch {
             val keyMap = Config.readBlocking(this@EssentialKeyService)
@@ -607,11 +631,11 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                         // Shortcut check
                         val shortcut = activeShortcutEvent ?: pendingShortcutEvent
                         if (shortcut != null) {
-                            if (!shortcut.keepVisibleOnBack) { 
+                            if (!shortcut.keepVisibleOnBack) {
                                 closeOverlay(currentPanel)
                                 pendingShortcutEvent = null
                                 activeShortcutEvent = null
-                                return true 
+                                return true
                             }
                         } else {
                             // Favorites check
@@ -652,11 +676,11 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                                 Log.d(TAG, "Closing panel via Essential Key press")
                                 panelClosedByKey = true
                                 dismissActivePanel?.invoke()
-                                // We DO NOT return true here anymore, so tap sequence continues 
+                                // We DO NOT return true here anymore, so tap sequence continues
                                 // and dispatch() will perform the final Kill action
                             }
                         }
-                        
+
                         updateSensorRegistration()
                         handler.postDelayed(resolveLongPress, LONG_PRESS_MS)
                     }
@@ -675,7 +699,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     private fun updateSensorRegistration() {
         val config = currentKeyMap ?: return
         val needsSensors = config.events.any { it.isEnabled && (it.conditions.any { c -> c.type == ConditionType.LIGHT || c.type == ConditionType.ROTATION } || it.exclusions.any { c -> c.type == ConditionType.LIGHT || c.type == ConditionType.ROTATION }) }
-        
+
         if (needsSensors && !isSensorsRegistered) {
             isSensorsRegistered = true
             sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
@@ -702,7 +726,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
 
             val keyMap = currentKeyMap ?: Config.readBlocking(this)
             if (!keyMap.isKeyRemappingEnabled) return
-            
+
             // 1. Unified Analysis: Pre-analyze if an action is about to happen
             val activePkg = rootInActiveWindow?.packageName?.toString() ?: ""
             val isSpace = activePkg == "com.nothing.launcher" || activePkg.contains("essential")
@@ -714,7 +738,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 val condResults = rule.conditions.map { checkCondition(it, pkgToMatch, currentTimeStr) }
                 val condMatch = if (rule.conditionLogicAll) condResults.all { it } else condResults.any { it }
                 if (!condMatch) return@filter false
-                
+
                 val exclResults = rule.exclusions.map { checkCondition(it, pkgToMatch, currentTimeStr) }
                 val exclusionMet = if (rule.exclusionLogicAll) exclResults.all { it } else exclResults.any { it }
                 !exclusionMet
@@ -723,7 +747,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             val defaultAction = keyMap.forSlot(slot)
             val hasUserActionOrEvent = (defaultAction != null) || matchedRules.isNotEmpty() || (target != null)
             val isOverrideAction = isMacroActive || (activePanelSlot != null) || hasUserActionOrEvent
-            
+
             // Show magic freeze overlay if animations are not disabled
             if (!keyMap.disableAnimations) {
                 showFreezeOverlay(keyMap, isOverride = isOverrideAction)
@@ -735,7 +759,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 macroJob?.cancel()
                 isMacroActive = false
                 hideMacroIndicator()
-                
+
                 val killAction = if (slot == TapSlot.DOUBLE || slot == TapSlot.TRIPLE) Config.ACTION_KILL_ESSENTIAL else Config.ACTION_KILL_NOTES
                 executeActionDirectly(killAction, slot)
                 return
@@ -744,7 +768,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             if ((activePanelSlot != null || panelClosedByKey) && !hasUserActionOrEvent) {
                 val custom = activePanelSlot?.let { keyMap.customConfigs[it] }
                 val shortcut = activeShortcutEvent ?: pendingShortcutEvent
-                
+
                 var shouldClose = panelClosedByKey
                 if (!shouldClose) {
                     if (slot == triggeredBySlot || activePanelSlot != TapSlot.SHORTCUT) {
@@ -758,7 +782,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                     Log.d(TAG, "Closing active panel: $slot (closedByKey=$panelClosedByKey)")
                     if (!panelClosedByKey) dismissActivePanel?.invoke()
                     panelClosedByKey = false
-                    
+
                     val killAction = if (slot == TapSlot.DOUBLE || slot == TapSlot.TRIPLE) Config.ACTION_KILL_ESSENTIAL else Config.ACTION_KILL_NOTES
                     executeActionDirectly(killAction, slot)
                     return
@@ -768,15 +792,15 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
 
             if (matchedRules.isNotEmpty()) {
                 stopSensors()
-                
+
                 val shortcutRules = matchedRules.filter { it.useShortcut }
                 val directRules = matchedRules.filter { !it.useShortcut }
-                
+
                 if (shortcutRules.isNotEmpty()) {
                     showShortcutPanel(shortcutRules.first(), slot)
                     return
                 }
-                
+
                 if (directRules.isNotEmpty()) {
                     executeEventActions(directRules.first())
                     return
@@ -992,7 +1016,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 }
             }
         } catch (e: Exception) {}
-        
+
         // Comprehensive fallback for various Android versions and Nothing OS specific keys
         val keys = listOf("mobile_data0", "mobile_data1", "mobile_data_enabled")
         for (key in keys) {
@@ -1003,7 +1027,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 if (s != -1) return s == 1
             } catch (e: Exception) {}
         }
-        
+
         return false
     }
 
@@ -1045,14 +1069,14 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     private fun executeAction(target: String?, slot: TapSlot) {
         if (target == null) return
         Log.d(TAG, "Executing action: $target")
-        
+
         // List of actions that must cancel Nothing's default behavior first
         val isApp = !target.startsWith("action:")
-        val needsKill = isApp || 
-                         target == Config.ACTION_FLASHLIGHT || 
+        val needsKill = isApp ||
+                         target == Config.ACTION_FLASHLIGHT ||
                          target.startsWith(Config.ACTION_FLASHLIGHT_PREFIX) ||
-                         target == Config.ACTION_BACK || 
-                         target == Config.ACTION_HOME || 
+                         target == Config.ACTION_BACK ||
+                         target == Config.ACTION_HOME ||
                          target == Config.ACTION_NOTIFICATIONS ||
                          target == Config.ACTION_RECENTS ||
                          target == Config.ACTION_QUICK_SETTINGS ||
@@ -1092,7 +1116,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             val killCount = if (slot == TapSlot.SINGLE || slot == TapSlot.LONG) {
                 if (slot == TapSlot.LONG) 2 else 1
             } else 1
-            
+
             setupKill(killCount, false, slot, pendingAction = target)
             return
         }
@@ -1101,9 +1125,9 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     }
 
     private fun executeActionDirectly(target: String, slot: TapSlot) {
-        // If we are executing an action that DOESN'T involve setupKill, 
+        // If we are executing an action that DOESN'T involve setupKill,
         // trigger removal now since the "system action cancellation" point is reached.
-        if (target != Config.ACTION_KILL_ESSENTIAL && target != Config.ACTION_KILL_NOTES && 
+        if (target != Config.ACTION_KILL_ESSENTIAL && target != Config.ACTION_KILL_NOTES &&
             target != Config.ACTION_CUSTOM_PANEL && target != Config.ACTION_CONTROLS) {
             triggerAdaptiveFreezeRemoval()
         }
@@ -1155,7 +1179,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 val config = currentKeyMap ?: Config.readBlocking(this)
                 val macro = config.macros.find { it.id == id }
                 val custom = config.customConfigs[slot]
-                
+
                 if (macro != null) {
                     isMacroActive = true
                     showMacroIndicator(config)
@@ -1177,7 +1201,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 return
             }
         }
-        
+
         when (target) {
             Config.ACTION_BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
             Config.ACTION_HOME -> performGlobalAction(GLOBAL_ACTION_HOME)
@@ -1319,7 +1343,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 }
                 else -> return
             }
-            
+
             if (!Settings.System.canWrite(this)) {
                 val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS)
                 intent.data = Uri.parse("package:$packageName")
@@ -1327,7 +1351,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 startActivity(intent)
                 return
             }
-            
+
             Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, nextMode)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set auto brightness", e)
@@ -1342,7 +1366,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             action.contains("notif") -> AudioManager.STREAM_NOTIFICATION
             else -> AudioManager.STREAM_MUSIC
         }
-        
+
         if (action.contains("set:")) {
             val percent = action.substringAfter("set:").toIntOrNull() ?: 50
             val max = am.getStreamMaxVolume(stream)
@@ -1390,7 +1414,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 "toggle" -> if (getIsDarkModeEnabled()) 1 else 2
                 else -> return
             }
-            
+
             // This requires WRITE_SECURE_SETTINGS which is hard to get.
             // But some custom ROMs/Nothing OS might allow it or we might have it if granted via ADB.
             val success = Settings.Secure.putInt(contentResolver, "ui_night_mode", mode)
@@ -1450,7 +1474,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
         activePanelSlot = TapSlot.SHORTCUT
         if (customPanelView != null) return
         val config = currentKeyMap ?: Config.readBlocking(this)
-        
+
         val dm = android.util.DisplayMetrics(); windowManager.defaultDisplay.getRealMetrics(dm)
         val realH = dm.heightPixels.toFloat()
         val rw = 180f; val rh = 180f; val m = 60f
@@ -1460,27 +1484,27 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             setViewTreeLifecycleOwner(this@EssentialKeyService)
             setViewTreeViewModelStoreOwner(this@EssentialKeyService)
             setViewTreeSavedStateRegistryOwner(this@EssentialKeyService)
-            
+
             setOnTouchListener { _, event ->
                 if (event.action == MotionEvent.ACTION_OUTSIDE) {
                     if (!keepOutside) dismissActivePanel?.invoke()
                     true
                 } else false
             }
-            
+
             setContent {
                 val density = LocalDensity.current
                 val rwDp = with(density) { rw.toDp() }
                 val rhDp = with(density) { rh.toDp() }
-                
+
                 // Entry animation
                 var offsetX by remember { mutableStateOf(if (isRight) 200f else -200f) }
                 val animatedOffset by animateFloatAsState(
-                    targetValue = offsetX, 
+                    targetValue = offsetX,
                     animationSpec = tween(300, easing = CubicBezierEasing(0f, 0f, 0.2f, 1f))
                 )
                 LaunchedEffect(Unit) { offsetX = 0f }
-                
+
                 Box(
                     modifier = Modifier
                         .size(rwDp, rhDp)
@@ -1514,7 +1538,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             }
         }
 
-        val closePanel = { 
+        val closePanel = {
             try {
                 windowManager.removeView(panel);
                 customPanelView = null; activePanelSlot = null;
@@ -1550,17 +1574,17 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             // Wait for any UI transitions (like shortcut panel closing)
             if (startIndex == 0) {
                 delay(400)
-                
+
                 if (event.delayBefore > 0) {
                     Log.d(TAG, "Event: global delay ${event.delayBefore}s")
                     delay((event.delayBefore * 1000).toLong())
                 }
             }
-            
+
             for (index in startIndex until event.actions.size) {
                 val action = event.actions[index]
                 // Protection: Before GESTURES, wait for any background Kill to finish
-                if (action.startsWith(Config.ACTION_TOUCH_PREFIX) || 
+                if (action.startsWith(Config.ACTION_TOUCH_PREFIX) ||
                     action.startsWith(Config.ACTION_SWIPE_PREFIX) ||
                     action.startsWith(Config.ACTION_PATH_PREFIX)) {
                     var waitCount = 0
@@ -1579,7 +1603,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                         val kOutside = parts.getOrNull(1)?.toBoolean() ?: false
                         val kKey = parts.getOrNull(2)?.toBoolean() ?: false
                         val autoHide = parts.getOrNull(3)?.toIntOrNull() ?: event.autoHideSeconds
-                        
+
                         showShortcutPanel(event, event.triggerGesture, kClick, kOutside, kKey, autoHide, index + 1)
                         return@launch
                     }
@@ -1599,7 +1623,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                     else -> {
                         // Fixed: Pass the event's trigger gesture to preserve linearity/looping logic
                         executeActionDirectly(action, event.triggerGesture)
-                        
+
                         if (action == Config.ACTION_KILL_NOTES || action == Config.ACTION_KILL_ESSENTIAL) {
                             var timeout = 0
                             while (isKillModeActive && timeout < 30) {
@@ -1617,7 +1641,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
 
     private fun showMacroIndicator(config: KeyMap) {
         if (macroIndicatorView != null) return
-        
+
         val dm = android.util.DisplayMetrics(); windowManager.defaultDisplay.getRealMetrics(dm)
         val realH = dm.heightPixels.toFloat()
         val isRight = config.panelSide == PanelSide.RIGHT
@@ -1628,7 +1652,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             private var glowAlpha = 0f
             private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 500
-                addUpdateListener { 
+                addUpdateListener {
                     glowAlpha = it.animatedValue as Float
                     invalidate()
                 }
@@ -1640,8 +1664,8 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 val w = width.toFloat(); val h = height.toFloat()
                 val cx = if (isRight) w else 0f
                 val cy = h / 2f
-                
-                val radius = w * 0.8f 
+
+                val radius = w * 0.8f
                 val gradient = RadialGradient(
                     cx, cy, radius,
                     intArrayOf(
@@ -1652,15 +1676,15 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                     floatArrayOf(0f, 0.5f, 1f),
                     Shader.TileMode.CLAMP
                 )
-                
+
                 val matrix = Matrix()
                 matrix.postScale(0.8f, 1.8f, cx, cy) // Stretched oval center
                 gradient.setLocalMatrix(matrix)
-                
+
                 paint.shader = gradient
                 canvas.drawRect(0f, 0f, w, h, paint)
             }
-            
+
             fun fadeOut(onDone: () -> Unit) {
                 ValueAnimator.ofFloat(glowAlpha, 0f).apply {
                     duration = 400
@@ -1708,7 +1732,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     private suspend fun executeMacroActionsSync(macro: Macro) {
         // 1. Initial buffer for UI transitions
         delay(400)
-        
+
         for (action in macro.actions) {
             // 2. Protection: Before GESTURES, wait for any background Kill to finish
             if (action.startsWith(Config.ACTION_TOUCH_PREFIX) || action.startsWith(Config.ACTION_SWIPE_PREFIX)) {
@@ -1752,14 +1776,14 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             if (Settings.System.canWrite(this)) {
                 val value = (percent / 100f * 255).toInt().coerceIn(1, 255)
                 Log.d(TAG, "Setting system brightness to $percent% ($value)")
-                
+
                 // 1. Force manual mode first
                 Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-                
+
                 // 2. Short delay to let system process mode change
                 handler.postDelayed({
                     Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
-                    
+
                     // 3. Double-tap the value after 150ms for extreme reliability
                     handler.postDelayed({
                         Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
@@ -1789,7 +1813,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                     for (i in 1 until pts.size) path.lineTo(pts[i].x, pts[i].y)
                     val duration = pts.last().time.coerceIn(50L, 5000L)
                     builder.addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, duration))
-                    
+
                     dispatchGesture(builder.build(), object : AccessibilityService.GestureResultCallback() {
                         override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
                             if (continuation.isActive) continuation.resume(Unit)
@@ -1812,7 +1836,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 if (parts.size >= 2) {
                     val x = parts[0].toFloat(); val y = parts[1].toFloat()
                     val hold = if (parts.size >= 3) parts[2].toLong() else 150L
-                    
+
                     val path = Path().apply { moveTo(x, y) }
                     val gesture = android.accessibilityservice.GestureDescription.Builder()
                         .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, hold))
@@ -1842,10 +1866,10 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                     val x2 = parts[2].toFloat(); val y2 = parts[3].toFloat()
                     val hS = if (parts.size >= 5) parts[4].toLong() else 0L
                     val hE = if (parts.size >= 6) parts[5].toLong() else 0L
-                    
+
                     val builder = android.accessibilityservice.GestureDescription.Builder()
                     val swipeDuration = 350L
-                    
+
                     if (hS <= 0 && hE <= 0) {
                         // Simple swipe
                         val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
@@ -1853,19 +1877,19 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                     } else {
                         // Continuous complex gesture
                         var timeline = 0L
-                        
+
                         // Phase 1: Hold at start
                         if (hS > 0) {
                             val p1 = Path().apply { moveTo(x1, y1) }
                             builder.addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(p1, 0, hS, true))
                             timeline = hS
                         }
-                        
+
                         // Phase 2: Movement (Starts exactly when hold ends)
                         val p2 = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
                         builder.addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(p2, timeline, swipeDuration, hE > 0))
                         timeline += swipeDuration
-                        
+
                         // Phase 3: Hold at end
                         if (hE > 0) {
                             val p3 = Path().apply { moveTo(x2, y2) }
@@ -1909,11 +1933,11 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             performGlobalAction(GLOBAL_ACTION_BACK)
             if (pendingBackCount == 2) handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_BACK) }, 150)
             isKillModeActive = false; handler.removeCallbacks(deactivateKillMode)
-            
+
             // SYSTEM ACTION CANCELED: Adaptive removal trigger
             triggerAdaptiveFreezeRemoval()
 
-            handler.postDelayed({ 
+            handler.postDelayed({
                 if (pendingShortcutEvent != null) {
                     showShortcutPanel(pendingShortcutEvent!!, slot)
                     pendingShortcutEvent = null
@@ -1930,6 +1954,20 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     private fun finalizeAction(slot: TapSlot) { isKillModeActive = false; shouldShowPanelAfter = false }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (isScreenSearchLiveMode && event != null) {
+            val type = event.eventType
+            if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                type == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                type == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                try {
+                    val dm = resources.displayMetrics
+                    val snapshot = AccessibilityTextCollector.collect(this@EssentialKeyService, dm.widthPixels, dm.heightPixels)
+                    liveSnapshotState.value = snapshot
+                } catch (e: Exception) {}
+            }
+        }
+
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString() ?: ""
             if (pkg.isNotEmpty() && pkg != currentPackage) {
@@ -1948,7 +1986,9 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                     text.contains("Copy", ignoreCase = true)) {
                     lastTriggerTime = now
                     Log.d(TAG, "copy action detected via event")
-                    readClipboardViaFocusWindow()
+                    if (!tryDirectClipboardRead()) {
+                        readClipboardViaFocusWindow()
+                    }
                 }
             }
         }
@@ -1992,7 +2032,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 )
             }
         }
-        
+
         dismissActivePanel = {
             try {
                 windowManager.removeView(composeView)
@@ -2125,7 +2165,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 canvas.drawRoundRect(rect, 40f, 40f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = white; style = Paint.Style.STROKE; strokeWidth = 12f })
             }
         }
-        
+
         val params = WindowManager.LayoutParams(
             rw.toInt(), rh.toInt(),
             getOverlayWindowType(),
@@ -2145,7 +2185,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     private fun showFavoritesRoller(config: KeyMap, customConfig: CustomConfig, slot: TapSlot) {
         val apps = customConfig.favoriteApps.mapNotNull { pkg -> try { pkg to packageManager.getApplicationIcon(pkg) } catch (e: Exception) { null } }
         if (apps.isEmpty()) { showSimplePanel(config); return }
-        
+
         val itemSize = 180f; val ph = (itemSize * 5.5f).toInt()
         val m = 60f; val isRight = config.panelSide == PanelSide.RIGHT
         val dm = android.util.DisplayMetrics(); windowManager.defaultDisplay.getRealMetrics(dm)
@@ -2194,7 +2234,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
 
         activePanelSlot = slot
         dismissActivePanel = { roller.dismiss() }
-        
+
         val params = WindowManager.LayoutParams(
             itemSize.toInt(), ph,
             getOverlayWindowType(),
@@ -2204,20 +2244,20 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             gravity = (if (isRight) Gravity.END else Gravity.START) or Gravity.TOP
             x = 60; y = (realH.toFloat() * (config.panelYOffset - 0.05f) - ph/2).toInt()
         }
-        
+
         addOverlay(roller, params)
         activePanelSlot = slot
         triggeredBySlot = slot
         val currentDismiss = { roller.dismiss() }
         dismissActivePanel = currentDismiss
-        
+
         if (customConfig.autoHideSeconds > 0) {
             handler.postDelayed({ if (dismissActivePanel == currentDismiss) currentDismiss() }, (customConfig.autoHideSeconds * 1000).toLong())
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Critical safety check: if we are not truly active as an Accessibility Service, 
+        // Critical safety check: if we are not truly active as an Accessibility Service,
         // WindowManager will throw BadTokenException for TYPE_ACCESSIBILITY_OVERLAY.
         if (!isAccessibilityConnected && !hasOverlayPermission()) {
             Log.e(TAG, "EssentialKeyService started but neither Accessibility Service nor Overlay permission is active. Ignoring intent.")
@@ -2257,7 +2297,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
         var isRecording = false
         var lastActionTime = 0L
         var lastX = -100f; var lastY = -100f
-        
+
         val dm = android.util.DisplayMetrics(); windowManager.defaultDisplay.getRealMetrics(dm)
         val realH = dm.heightPixels.toFloat()
         val side = currentKeyMap?.panelSide ?: PanelSide.RIGHT
@@ -2311,7 +2351,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             override fun onTouchEvent(event: MotionEvent): Boolean {
                 if (!isRecording || isInjecting) return false
                 resetInactivityTimer()
-                
+
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         // Record delay between actions
@@ -2322,7 +2362,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                                 recordedActions.add("${Config.ACTION_DELAY_PREFIX}$delaySec")
                             }
                         }
-                        
+
                         touchPoints.clear()
                         startTime = System.currentTimeMillis()
                         val adjY = event.y + (realH * 0.05f) // Corrected: +5% height to fix "above finger" offset
@@ -2337,12 +2377,12 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                         val adjY = event.y + (realH * 0.05f)
                         val endTime = System.currentTimeMillis()
                         touchPoints.add(GesturePoint(event.x, adjY, endTime))
-                        
+
                         val duration = (endTime - startTime).coerceAtLeast(50L)
                         val dx = (event.x - lastX).toDouble()
                         val dy = (adjY - lastY).toDouble()
                         val dist = Math.sqrt(dx * dx + dy * dy)
-                        
+
                         val action = if (dist < 40 && duration < 500) {
                             // TAP detected with accurate duration
                             "${Config.ACTION_TOUCH_PREFIX}${event.x.toInt()}_${adjY.toInt()}_$duration"
@@ -2351,10 +2391,10 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                             val pathData = touchPoints.joinToString(";") { "${it.x.toInt()},${it.y.toInt()},${it.time - startTime}" }
                             "${Config.ACTION_PATH_PREFIX}$pathData"
                         }
-                        
+
                         recordedActions.add(action)
                         lastActionTime = endTime
-                        
+
                         // Ретрансляция жеста в систему (Passthrough)
                         serviceScope.launch {
                             try {
@@ -2364,10 +2404,10 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                                     captureParams.flags = captureParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                                     windowManager.updateViewLayout(captureLayer, captureParams)
                                 }
-                                
+
                                 // Даем системе время применить флаги
                                 delay(30)
-                                
+
                                 when {
                                     action.startsWith(Config.ACTION_TOUCH_PREFIX) -> {
                                         performTouchActionSync(action.removePrefix(Config.ACTION_TOUCH_PREFIX))
@@ -2379,7 +2419,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                                         performSwipeActionSync(action.removePrefix(Config.ACTION_SWIPE_PREFIX))
                                     }
                                 }
-                                
+
                                 // Возвращаем оверлей в режим захвата
                                 if (captureLayer?.isAttachedToWindow == true) {
                                     captureParams.flags = captureParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -2394,8 +2434,8 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                             }
                         }
 
-                        if (mode == MacroRecordingMode.SINGLE_TAP && dist < 40) { 
-                            isRecording = false; handler.postDelayed({ stopRecordingInUI() }, 300) 
+                        if (mode == MacroRecordingMode.SINGLE_TAP && dist < 40) {
+                            isRecording = false; handler.postDelayed({ stopRecordingInUI() }, 300)
                         } else if (mode == MacroRecordingMode.SINGLE_SWIPE && dist >= 40) {
                             isRecording = false; handler.postDelayed({ stopRecordingInUI() }, 800)
                         }
@@ -2417,12 +2457,12 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
 
         island.apply {
             orientation = android.widget.LinearLayout.HORIZONTAL
-            background = android.graphics.drawable.GradientDrawable().apply { 
+            background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.parseColor("#EE1A1A1A"))
-                cornerRadius = 50f; setStroke(3, white) 
+                cornerRadius = 50f; setStroke(3, white)
             }
             setPadding(20, 10, 20, 10); gravity = Gravity.CENTER
-            
+
             // Drag Button
             val btnDrag = android.widget.ImageButton(context).apply {
                 setImageResource(android.R.drawable.ic_menu_directions); background = null; setColorFilter(Color.WHITE)
@@ -2431,7 +2471,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 setOnTouchListener { _, event ->
                     when (event.action) {
                         MotionEvent.ACTION_DOWN -> { startX = event.rawX; startY = event.rawY; initialX = islandParams.x; initialY = islandParams.y }
-                        MotionEvent.ACTION_MOVE -> { 
+                        MotionEvent.ACTION_MOVE -> {
                             val deltaX = event.rawX - startX
                             val deltaY = event.rawY - startY
                             islandParams.x = (initialX + (if (isRightSide) -deltaX else deltaX)).toInt()
@@ -2455,7 +2495,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                             windowManager.removeView(island)
                             windowManager.addView(island, islandParams)
                         } catch (e: Exception) { Log.e(TAG, "Recording overlay error: ${e.message}") }
-                        
+
                         setImageResource(android.R.drawable.presence_online)
                     setColorFilter(android.graphics.Color.RED)
                         resetInactivityTimer()
@@ -2469,7 +2509,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 setImageResource(android.R.drawable.ic_menu_rotate); background = null; setColorFilter(Color.WHITE)
                 setOnClickListener { recordedActions.clear() }
             }
-            
+
             val btnSave = android.widget.ImageButton(context).apply {
                 setImageResource(android.R.drawable.ic_menu_save); background = null; setColorFilter(white)
                 setOnClickListener { if (recordedActions.isNotEmpty()) { stopRecordingInUI(); stopAndSave(recordedActions) } }
@@ -2537,8 +2577,170 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     private fun toggleTorch() { val id = torchCameraId ?: return; try { val next = !torchOn; cameraManager.setTorchMode(id, next); torchOn = next } catch (e: Exception) {} }
 
     private var screenSearchOverlayView: View? = null
+    private var isScreenSearchLiveMode = false
+    private var isLiveTouchPassthrough = false
+    private val liveSnapshotState = mutableStateOf<A11ySnapshot?>(null)
+    private val staticBitmapState = mutableStateOf<Bitmap?>(null)
+    private val staticTextItemsState = mutableStateOf<List<ScreenTextItem>>(emptyList())
+    private val staticSnapshotState = mutableStateOf<A11ySnapshot?>(null)
+    private var livePillView: View? = null
+    private var liveTickerRunnable: Runnable? = null
+
+    private fun startLiveModeUpdates() {
+        isScreenSearchLiveMode = true
+        if (liveTickerRunnable == null) {
+            liveTickerRunnable = object : Runnable {
+                override fun run() {
+                    if (isScreenSearchLiveMode && screenSearchOverlayView != null) {
+                        try {
+                            val (realW, realH) = com.HojuNK.essent_all.util.getRealScreenSize(this@EssentialKeyService)
+                            val snapshot = AccessibilityTextCollector.collect(this@EssentialKeyService, realW, realH)
+                            liveSnapshotState.value = snapshot
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Live collector error: ${e.message}")
+                        }
+                        handler.postDelayed(this, 150)
+                    }
+                }
+            }
+        }
+        handler.removeCallbacks(liveTickerRunnable!!)
+        handler.post(liveTickerRunnable!!)
+        showLivePillView()
+    }
+
+    private fun stopLiveModeUpdates() {
+        isScreenSearchLiveMode = false
+        liveTickerRunnable?.let { handler.removeCallbacks(it) }
+        closeLivePillView()
+        setOverlayPassthroughMode(false)
+    }
+
+    private fun switchToStaticMode() {
+        stopLiveModeUpdates()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                takeScreenshot(0, mainExecutor, object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val hardwareBuffer = screenshot.hardwareBuffer
+                        val colorSpace = screenshot.colorSpace
+                        val bitmap = try {
+                            Bitmap.wrapHardwareBuffer(hardwareBuffer, colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+                        } catch (e: Exception) { null }
+                        hardwareBuffer.close()
+
+                        if (bitmap != null) {
+                            val snapshot = AccessibilityTextCollector.collect(this@EssentialKeyService, bitmap.width, bitmap.height)
+                            val ocrHelper = ScreenOcrHelper.get(applicationContext)
+                            ocrHelper.recognizeBitmap(bitmap, OcrEngineMode.DEFAULT, snapshot) { textItems ->
+                                handler.post {
+                                    staticBitmapState.value = bitmap
+                                    staticTextItemsState.value = textItems
+                                    staticSnapshotState.value = snapshot
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {}
+                })
+            } catch (e: Exception) {}
+        }
+    }
+
+    private fun setOverlayPassthroughMode(passthrough: Boolean) {
+        isLiveTouchPassthrough = passthrough
+        val view = screenSearchOverlayView ?: return
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        val baseFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        params.flags = if (passthrough) {
+            baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        }
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error updating overlay layout params: ${e.message}")
+        }
+    }
+
+    private fun showLivePillView() {
+        closeLivePillView()
+        val composeView = ComposeView(this).apply {
+            setContent {
+                val passthrough = isLiveTouchPassthrough
+                val cBlack = androidx.compose.ui.graphics.Color.Black
+                val cWhite = androidx.compose.ui.graphics.Color.White
+                Surface(
+                    color = cBlack.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, cWhite.copy(alpha = 0.4f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .padding(top = 40.dp, end = 12.dp)
+                        .clickable {
+                            setOverlayPassthroughMode(!isLiveTouchPassthrough)
+                        }
+                ) {
+                    androidx.compose.foundation.layout.Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+                    ) {
+                        androidx.compose.material3.Icon(
+                            imageVector = if (passthrough) androidx.compose.material.icons.Icons.Default.TouchApp else androidx.compose.material.icons.Icons.Default.CropFree,
+                            contentDescription = null,
+                            tint = cWhite,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (passthrough) "🖐 Листание (Нажми для выбора)" else "🔍 Выбор (Нажми для прокрутки)",
+                            color = cWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        composeView.setViewTreeLifecycleOwner(this)
+        composeView.setViewTreeViewModelStoreOwner(this)
+        composeView.setViewTreeSavedStateRegistryOwner(this)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            getOverlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+        }
+
+        try {
+            windowManager.addView(composeView, params)
+            livePillView = composeView
+        } catch (e: Exception) {
+            Log.e(TAG, "Error adding live pill view: ${e.message}")
+        }
+    }
+
+    private fun closeLivePillView() {
+        livePillView?.let { view ->
+            try {
+                windowManager.removeView(view)
+            } catch (e: Exception) {}
+            livePillView = null
+        }
+    }
 
     private fun startScreenSearch() {
+        if (screenSearchOverlayView != null) {
+            closeScreenSearchOverlay()
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 Toast.makeText(this, "Сканирование экрана...", Toast.LENGTH_SHORT).show()
@@ -2552,11 +2754,10 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                         hardwareBuffer.close()
 
                         if (bitmap != null) {
-                            val ocrHelper = ScreenOcrHelper(this@EssentialKeyService)
-                            ocrHelper.recognizeBitmap(bitmap) { textItems ->
-                                handler.post {
-                                    showScreenSearchOverlay(bitmap, textItems)
-                                }
+                            val snapshot = AccessibilityTextCollector.collect(this@EssentialKeyService, bitmap.width, bitmap.height)
+                            val ocrHelper = ScreenOcrHelper.get(applicationContext)
+                            ocrHelper.recognizeBitmap(bitmap, OcrEngineMode.DEFAULT, snapshot) { textItems ->
+                                handler.post { showScreenSearchOverlay(bitmap, textItems, snapshot) }
                             }
                         } else {
                             handler.post {
@@ -2578,14 +2779,35 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
         }
     }
 
-    private fun showScreenSearchOverlay(bitmap: Bitmap, textItems: List<ScreenTextItem>) {
+    private fun showScreenSearchOverlay(bitmap: Bitmap, textItems: List<ScreenTextItem>, snapshot: A11ySnapshot) {
         closeScreenSearchOverlay()
+
+        staticBitmapState.value = bitmap
+        staticTextItemsState.value = textItems
+        staticSnapshotState.value = snapshot
 
         val composeView = ComposeView(this).apply {
             setContent {
                 ScreenSearchOverlayContent(
+                    screenshotState = staticBitmapState,
+                    textItemsState = staticTextItemsState,
+                    a11ySnapshotState = staticSnapshotState,
                     screenshot = bitmap,
                     textItems = textItems,
+                    a11ySnapshot = snapshot,
+                    liveSnapshotState = liveSnapshotState,
+                    isLiveModeActive = isScreenSearchLiveMode,
+                    isPassthroughActive = isLiveTouchPassthrough,
+                    onToggleLiveMode = { enableLive ->
+                        if (enableLive) {
+                            startLiveModeUpdates()
+                        } else {
+                            switchToStaticMode()
+                        }
+                    },
+                    onTogglePassthrough = {
+                        setOverlayPassthroughMode(!isLiveTouchPassthrough)
+                    },
                     onClose = { closeScreenSearchOverlay() }
                 )
             }
@@ -2612,6 +2834,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     }
 
     private fun closeScreenSearchOverlay() {
+        stopLiveModeUpdates()
         screenSearchOverlayView?.let { view ->
             try {
                 windowManager.removeView(view)
@@ -2631,7 +2854,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                             Bitmap.wrapHardwareBuffer(hardwareBuffer, colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
                         } catch (e: Exception) { null }
                         hardwareBuffer.close()
-                        
+
                         if (bitmap != null) {
                             handler.post { createAndShowFreezeView(bitmap, keyMap, isOverride) }
                         }
@@ -2648,14 +2871,14 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
 
     private fun createAndShowFreezeView(bitmap: Bitmap, keyMap: KeyMap, isOverride: Boolean) {
         if (freezeOverlayView != null) removeFreezeOverlay()
-        
+
         isFreezeOverrideActive = isOverride
         val context = this
         val isRight = keyMap.panelSide == PanelSide.RIGHT
         val dm = android.util.DisplayMetrics()
         windowManager.defaultDisplay.getRealMetrics(dm)
         val realH = dm.heightPixels.toFloat()
-        
+
         val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
         val statusBarH = if (resId > 0) resources.getDimensionPixelSize(resId) else 0
 
@@ -2663,19 +2886,19 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             init {
                 addView(ImageView(context).apply {
                     setImageBitmap(bitmap)
-                    scaleType = ImageView.ScaleType.FIT_XY 
+                    scaleType = ImageView.ScaleType.FIT_XY
                     layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
                     pivotY = 0f
                     translationY = -statusBarH.toFloat()
                     scaleY = (realH + statusBarH.toFloat()) / realH
                     scaleX = 1.0f
                 })
-                
+
                 addView(object : View(context) {
                     private val yellow = android.graphics.Color.parseColor("#FFD700")
                     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
                     private var glowAlpha = 0f
-                    
+
                     init {
                         layoutParams = LayoutParams(120, 406).apply {
                             gravity = (if (isRight) Gravity.END else Gravity.START) or Gravity.TOP
@@ -2692,7 +2915,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                         val w = width.toFloat(); val h = height.toFloat()
                         val cx = if (isRight) w else 0f
                         val cy = h / 2f
-                        val radius = w * 0.8f 
+                        val radius = w * 0.8f
                         val gradient = RadialGradient(
                             cx, cy, radius,
                             intArrayOf(
@@ -2704,7 +2927,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                             Shader.TileMode.CLAMP
                         )
                         val matrix = Matrix()
-                        matrix.postScale(0.8f, 1.8f, cx, cy) 
+                        matrix.postScale(0.8f, 1.8f, cx, cy)
                         gradient.setLocalMatrix(matrix)
                         paint.shader = gradient
                         canvas.drawRect(0f, 0f, w, h, paint)
@@ -2712,11 +2935,11 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 })
             }
         }
-        
+
         val params = WindowManager.LayoutParams().apply {
             type = getOverlayWindowType()
             format = PixelFormat.TRANSLUCENT
-            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or 
+            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -2726,7 +2949,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
             screenOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
             alpha = 1.0f
         }
-        
+
         freezeOverlayView = view
         try {
             windowManager.addView(view, params)
@@ -2737,7 +2960,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
                 } catch (e: Exception) {}
             }
         } catch (e: Exception) { Log.e(TAG, "Failed to add freeze overlay", e) }
-        
+
         if (!isOverride) {
             // Adaptive: If no action is pending, dissolve immediately
             handler.postDelayed({ dissolveFreezeOverlay(view) }, 200)
@@ -2971,7 +3194,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
     }
 
     override fun onServiceConnected() {
-        super.onServiceConnected(); 
+        super.onServiceConnected();
         instance = this
         isAccessibilityConnected = true
         clipboardManager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -2982,11 +3205,11 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
         }
         registerScreenshotWatcher()
         com.HojuNK.essent_all.util.GlyphController.init(this)
-        
+
         val info = serviceInfo
         info.flags = info.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         serviceInfo = info
-        
+
         serviceScope.launch {
             Config.flow(this@EssentialKeyService).collect { keyMap ->
                 currentKeyMap = keyMap
@@ -2995,10 +3218,10 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
         }
 
         cameraManager.registerTorchCallback(torchCallback, handler)
-        
-        val filter = IntentFilter().apply { 
+
+        val filter = IntentFilter().apply {
             addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
-            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION) 
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
         }
@@ -3020,7 +3243,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    override fun onUnbind(intent: Intent?): Boolean { 
+    override fun onUnbind(intent: Intent?): Boolean {
         if (instance == this) instance = null
         isAccessibilityConnected = false
         serviceScope.cancel()
@@ -3030,7 +3253,7 @@ class EssentialKeyService : AccessibilityService(), LifecycleOwner, ViewModelSto
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
-        return super.onUnbind(intent) 
+        return super.onUnbind(intent)
     }
 
     companion object {
